@@ -71,6 +71,7 @@ MAX_R = 32
 MIN_P = 1
 MAX_P = 16
 MAX_KDF_MEMORY = 512 * 1024 * 1024  # refuse headers that could exhaust RAM
+MAX_KDF_WORK = 2**22  # refuse headers that would take too long to derive
 
 
 def validate_kdf_params(n: int, r: int, p: int) -> None:
@@ -83,11 +84,14 @@ def validate_kdf_params(n: int, r: int, p: int) -> None:
         raise VaultFormatError("The vault uses unsupported scrypt parallelism parameters.")
     if 128 * n * r > MAX_KDF_MEMORY:
         raise VaultFormatError("The vault requests more KDF memory than this app allows.")
+    if n * r * p > MAX_KDF_WORK:
+        raise VaultFormatError("The vault requests more KDF work than this app allows.")
 
 
 @dataclass(frozen=True)
 class ScryptParams:
-    n: int = 2**15
+    # OWASP's current minimum for interactive logins (128 MiB, r=8, p=1).
+    n: int = 2**17
     r: int = 8
     p: int = 1
 
@@ -256,24 +260,13 @@ def encrypt_stream(
     )
 
 
-def decrypt_stream(
-    src: BinaryIO,
-    dst: BinaryIO,
-    password: bytes | bytearray,
-) -> VaultHeader:
-    """Authenticate and decrypt a seekable vault stream into ``dst``.
+def _authenticate(
+    src: BinaryIO, header: VaultHeader, key: bytes
+) -> tuple[int, bytes]:
+    """Verify the GCM tag over the whole ciphertext without emitting plaintext.
 
-    Raises:
-        VaultFormatError: bad magic/version/parameters or a truncated file.
-        AuthenticationError: wrong password or modified ciphertext.
-
-    Note: decrypted bytes are written to ``dst`` before the GCM tag is
-    verified.  Callers must write to a private temporary file and delete it
-    when this function raises.
+    Returns ``(ciphertext_len, tag)`` for the subsequent decryption pass.
     """
-    header = _parse_header(src)
-    key = derive_key(password, header.salt, header.n, header.r, header.p)
-
     src.seek(0, os.SEEK_END)
     size = src.tell()
     ciphertext_len = size - header.header_length - TAG_LEN
@@ -298,6 +291,39 @@ def decrypt_stream(
         if not chunk:
             raise VaultFormatError("The vault is truncated and cannot be decrypted.")
         remaining -= len(chunk)
+        decryptor.update(chunk)
+
+    try:
+        decryptor.finalize()
+    except InvalidTag as exc:
+        raise AuthenticationError(
+            "Authentication failed: the password is incorrect or the vault data is damaged."
+        ) from exc
+    return ciphertext_len, tag
+
+
+def _decrypt_verified(
+    src: BinaryIO,
+    dst: BinaryIO,
+    header: VaultHeader,
+    key: bytes,
+    ciphertext_len: int,
+    tag: bytes,
+) -> None:
+    """Decrypt an already-authenticated stream into ``dst``."""
+    try:
+        decryptor = Cipher(algorithms.AES(key), modes.GCM(header.nonce, tag)).decryptor()
+        decryptor.authenticate_additional_data(header.aad)
+    except ValueError as exc:
+        raise VaultFormatError("The vault header is invalid.") from exc
+
+    src.seek(header.header_length)
+    remaining = ciphertext_len
+    while remaining > 0:
+        chunk = src.read(min(CHUNK_SIZE, remaining))
+        if not chunk:
+            raise VaultFormatError("The vault is truncated and cannot be decrypted.")
+        remaining -= len(chunk)
         dst.write(decryptor.update(chunk))
 
     try:
@@ -306,6 +332,41 @@ def decrypt_stream(
         raise AuthenticationError(
             "Authentication failed: the password is incorrect or the vault data is damaged."
         ) from exc
+
+
+def verify_stream(src: BinaryIO, password: bytes | bytearray) -> VaultHeader:
+    """Authenticate a seekable vault stream without decrypting it.
+
+    Raises:
+        VaultFormatError: bad magic/version/parameters or a truncated file.
+        AuthenticationError: wrong password or modified ciphertext.
+    """
+    header = _parse_header(src)
+    key = derive_key(password, header.salt, header.n, header.r, header.p)
+    _authenticate(src, header, key)
+    return header
+
+
+def decrypt_stream(
+    src: BinaryIO,
+    dst: BinaryIO,
+    password: bytes | bytearray,
+) -> VaultHeader:
+    """Authenticate and decrypt a seekable vault stream into ``dst``.
+
+    The whole ciphertext is authenticated before any plaintext is written,
+    so a wrong password or a modified vault leaves ``dst`` untouched.  The
+    caller must still use a private temporary destination and remove it if
+    this function raises (for example if the file changes between passes).
+
+    Raises:
+        VaultFormatError: bad magic/version/parameters or a truncated file.
+        AuthenticationError: wrong password or modified ciphertext.
+    """
+    header = _parse_header(src)
+    key = derive_key(password, header.salt, header.n, header.r, header.p)
+    ciphertext_len, tag = _authenticate(src, header, key)
+    _decrypt_verified(src, dst, header, key, ciphertext_len, tag)
     return header
 
 

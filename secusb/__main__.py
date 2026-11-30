@@ -1,4 +1,4 @@
-"""Allow ``py -m securemusic`` to start the app."""
+"""Allow ``py -m secusb`` to start the app."""
 
 from .ui import main
 

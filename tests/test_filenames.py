@@ -4,9 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from securemusic.errors import InvalidFilenameError
-from securemusic.filenames import (
+from secusb.errors import InvalidFilenameError
+from secusb.filenames import (
     MAX_FILENAME_CHARS,
+    name_key,
     numbered_destination,
     safe_destination,
     sanitize_filename,
@@ -126,7 +127,7 @@ class UniqueNameTests(unittest.TestCase):
 
 class DestinationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="securemusic-names-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="secusb-names-")
         self.addCleanup(self._tmp.cleanup)
         self.directory = Path(self._tmp.name)
 
@@ -144,3 +145,17 @@ class DestinationTests(unittest.TestCase):
         self.assertEqual(numbered_destination(base).name, "song (1).mp3")
         (self.directory / "song (1).mp3").write_bytes(b"x")
         self.assertEqual(numbered_destination(base).name, "song (2).mp3")
+
+
+class NameKeyTests(unittest.TestCase):
+    def test_case_insensitive(self) -> None:
+        self.assertEqual(name_key("SONG.MP3"), name_key("song.mp3"))
+
+    def test_unicode_normalisation(self) -> None:
+        composed = "caf\u00e9.mp3"
+        decomposed = "cafe\u0301.mp3"
+        self.assertNotEqual(composed, decomposed)
+        self.assertEqual(name_key(composed), name_key(decomposed))
+
+    def test_different_names_differ(self) -> None:
+        self.assertNotEqual(name_key("a.mp3"), name_key("b.mp3"))

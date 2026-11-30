@@ -37,7 +37,7 @@ AUDIO_EXTENSIONS = frozenset(
     }
 )
 
-TEMP_PREFIX = "SecureMusicUSB-"
+TEMP_PREFIX = "SecureUSB-"
 
 
 @dataclass
@@ -55,7 +55,17 @@ def is_audio(name: str) -> bool:
 
 
 def open_default(path: str | os.PathLike[str]) -> None:
-    """Ask Windows to open the file with its default associated application."""
+    """Ask Windows to open the file with its default associated application.
+
+    Only recognised audio files are accepted.  Handing an arbitrary
+    extension to the Windows shell association would let a crafted vault
+    entry launch an executable or script, so everything else is refused.
+    """
+    if not is_audio(str(path)):
+        raise MediaError(
+            "Only recognised audio files can be opened with the default player. "
+            "Use 'Play with...' to choose a media player program."
+        )
     if os.name != "nt":
         raise MediaError(
             "Opening songs with the default player is supported on Windows only."
@@ -184,7 +194,7 @@ def cleanup_stale_temp_dirs(
 
 def _safe_suffix(name: str) -> str:
     suffix = Path(name).suffix.lower()
-    if 1 < len(suffix) <= 10 and all(ch.isascii() and (ch.isalnum() or ch == ".") for ch in suffix):
+    if suffix in AUDIO_EXTENSIONS:
         return suffix
     return ".bin"
 

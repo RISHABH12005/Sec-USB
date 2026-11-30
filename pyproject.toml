@@ -4,12 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "secureusb"
-version = "1.0.0"
+version = "1.2.0"
 description = "Password-protected AES-256-GCM encrypted file vault with a dark Tkinter interface"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["cryptography>=42.0.0"]
 keywords = ["encryption", "vault", "usb", "music", "tkinter", "aes-gcm", "scrypt"]
+authors = [{name = "Rishabh", email = "rishabh@example.com"}]
+license = {file = "LICENSE"}
+[project.urls]
+Homepage = "https://github.com/RISHABH12005/Sec-USB"
+Repository = "https://github.com/RISHABH12005/Sec-USB"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.17"]
 classifiers = [
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
@@ -21,10 +29,10 @@ classifiers = [
 ]
 
 [project.gui-scripts]
-secureusb = "securemusic.ui:main"
+secureusb = "secusb.ui:main"
 
 [tool.setuptools]
-packages = ["securemusic"]
+packages = ["secusb"]
 
 [tool.ruff]
 line-length = 100
@@ -34,4 +42,4 @@ target-version = "py310"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["securemusic", "tests"]
+known-first-party = ["secusb", "tests"]

@@ -31,6 +31,14 @@ class VaultChangedError(SecureUSBError):
     """The vault file changed on disk after it was unlocked."""
 
 
+class VaultBusyError(SecureUSBError):
+    """Another process is currently changing this vault."""
+
+
+class ReadOnlyError(SecureUSBError):
+    """The vault is open in read-only mode and cannot be changed."""
+
+
 class UnknownFileError(SecureUSBError):
     """The requested file is not present in the vault."""
 

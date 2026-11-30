@@ -1,16 +1,16 @@
-# Installing SecureUSB
+# Installing SecureVault
 
-SecureUSB is currently a desktop application. Builds must be created separately for each operating system; a Windows executable does not run natively on Android, iOS, macOS, or Linux.
+SecureVault is currently a desktop application. Builds must be created separately for each operating system; a Windows executable does not run natively on Android, iOS, macOS, or Linux.
 
 ## Download a build
 
 1. Open the repository's **Actions** tab.
-2. Select **Test and package SecureUSB** and choose **Run workflow**, or push a version tag such as `v1.0.1`.
+2. Select **Test and package SecureVault** and choose **Run workflow**, or push a version tag such as `v1.2.0`.
 3. Wait for all test-and-build jobs to finish successfully.
 4. Open the completed workflow run and download the artifact for your operating system:
-   - `SecureUSB-Windows`
-   - `SecureUSB-macOS`
-   - `SecureUSB-Linux`
+   - `SecureVault-Windows`
+   - `SecureVault-macOS`
+   - `SecureVault-Linux`
 
 Artifacts from a manual workflow run are temporary (14 days). A tagged build publishes release assets when the workflow completes successfully.
 
@@ -22,7 +22,7 @@ Install Python 3.10+ from python.org, then open PowerShell in the repository dir
 py -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -e .
-.\.venv\Scripts\python securemusic_usb.py
+.\.venv\Scripts\python secusb_usb.py
 ```
 
 ## Important device compatibility
@@ -31,7 +31,7 @@ py -m venv .venv
 - This Python/Tkinter application is **not an Android or iOS app**. Mobile support requires a separate native application and platform-specific secure-storage design.
 - Car stereos, TVs, and other USB media players generally cannot read the encrypted `.smusb` vault. They need a normal audio file.
 - The app cannot prevent someone from formatting the physical USB drive outside the app.
-- Keep an independent backup of the original song and encrypted vault. Never format the drive as part of setup.
+- Keep an independent backup of the original files and encrypted vault. Never format the drive as part of setup.
 
 ## Trust and security
 

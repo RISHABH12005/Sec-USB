@@ -1,4 +1,4 @@
-name: Test and package SecureUSB
+name: Test and package SecureVault
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
@@ -32,7 +32,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . pytest
+          python -m pip install -e ".[dev]"
+      - name: Lint
+        run: python -m ruff check secusb tests secusb_usb.py
       - name: Run test suite
         run: python -m pytest -q
 
@@ -40,17 +42,19 @@ jobs:
     name: Package for ${{ matrix.os }}
     if: github.event_name != 'pull_request'
     needs: test
+    permissions:
+      contents: write
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            artifact: SecureUSB-Windows
+            artifact: SecureVault-Windows
           - os: macos-15-intel
-            artifact: SecureUSB-macOS
+            artifact: SecureVault-macOS
           - os: ubuntu-24.04
-            artifact: SecureUSB-Linux
+            artifact: SecureVault-Linux
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -68,7 +72,7 @@ jobs:
           python -m pip install -e . pyinstaller
       - name: Build Windows executable
         if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name SecureUSB securemusic_usb.py
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name SecureVault secusb_usb.py
       - name: Build Windows Setup installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -79,24 +83,24 @@ jobs:
       - name: Build macOS app bundle
         if: runner.os == 'macOS'
         run: |
-          pyinstaller --noconfirm --clean --windowed --name SecureUSB securemusic_usb.py
-          ditto -c -k --sequesterRsrc --keepParent dist/SecureUSB.app dist/SecureUSB-macOS.zip
+          pyinstaller --noconfirm --clean --windowed --name SecureVault secusb_usb.py
+          ditto -c -k --sequesterRsrc --keepParent dist/SecureVault.app dist/SecureVault-macOS.zip
       - name: Build Linux executable
         if: runner.os == 'Linux'
-        run: pyinstaller --noconfirm --clean --onefile --name SecureUSB securemusic_usb.py
+        run: pyinstaller --noconfirm --clean --onefile --name SecureVault secusb_usb.py
       - name: Stage Windows downloads
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-files | Out-Null
-          Copy-Item dist/SecureUSB.exe release-files/
-          Copy-Item installer/output/SecureUSB-Setup.exe release-files/
+          Copy-Item dist/SecureVault.exe release-files/
+          Copy-Item installer/output/SecureVault-Setup.exe release-files/
       - name: Stage macOS download
         if: runner.os == 'macOS'
-        run: mkdir -p release-files && cp dist/SecureUSB-macOS.zip release-files/
+        run: mkdir -p release-files && cp dist/SecureVault-macOS.zip release-files/
       - name: Stage Linux download
         if: runner.os == 'Linux'
-        run: mkdir -p release-files && cp dist/SecureUSB release-files/SecureUSB-Linux
+        run: mkdir -p release-files && cp dist/SecureVault release-files/SecureVault-Linux
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:

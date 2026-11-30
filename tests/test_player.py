@@ -5,8 +5,8 @@ import time
 import unittest
 from unittest import mock
 
-from securemusic.errors import MediaError
-from securemusic.player import (
+from secusb.errors import MediaError
+from secusb.player import (
     TempMediaManager,
     cleanup_stale_temp_dirs,
     is_audio,
@@ -60,6 +60,29 @@ class TempMediaManagerTests(VaultTestBase):
         self.assertEqual(path.suffix, ".bin")
         self.assertEqual(path.read_bytes(), b"data")
 
+    def test_non_audio_extensions_are_never_reused(self) -> None:
+        names = {
+            "song.exe": ".bin",
+            "script.bat": ".bin",
+            "track.mp3.exe": ".bin",
+            "notes.txt": ".bin",
+            "song.MP3": ".mp3",
+        }
+        session = self.create_vault({name: b"data" for name in names})
+        manager = self._manager()
+        for name, expected in names.items():
+            with self.subTest(name=name):
+                path = manager.materialize(session, name)
+                self.assertEqual(path.suffix, expected)
+
+    def test_open_default_refuses_non_audio(self) -> None:
+        with mock.patch(
+            "secusb.player.os.startfile", create=True
+        ) as startfile:
+            with self.assertRaises(MediaError):
+                open_default(self.tmp / "song.exe")
+        startfile.assert_not_called()
+
     def test_cleanup_is_best_effort_while_file_is_open(self) -> None:
         if os.name != "nt":
             self.skipTest("Windows-specific file locking behaviour")
@@ -85,7 +108,7 @@ class TempMediaManagerTests(VaultTestBase):
     @unittest.skipUnless(os.name == "nt", "Windows default-file association")
     def test_open_default_uses_windows_association(self) -> None:
         with mock.patch(
-            "securemusic.player.os.startfile", create=True
+            "secusb.player.os.startfile", create=True
         ) as startfile:
             open_default(self.tmp / "song.mp3")
         startfile.assert_called_once()
@@ -100,7 +123,7 @@ class TempMediaManagerTests(VaultTestBase):
         song = self.tmp / "song.mp3"
         player.write_bytes(b"")
         song.write_bytes(b"")
-        with mock.patch("securemusic.player.subprocess.Popen") as popen:
+        with mock.patch("secusb.player.subprocess.Popen") as popen:
             popen.return_value = object()
             open_with(song, player)
         popen.assert_called_once()
@@ -115,7 +138,7 @@ class StaleTempCleanupTests(VaultTestBase):
         temp_root = self.tmp / "temproot"
         temp_root.mkdir()
 
-        old_directory = temp_root / "SecureMusicUSB-old"
+        old_directory = temp_root / "SecureUSB-old"
         old_directory.mkdir()
         old_file = old_directory / "track-1.mp3"
         old_file.write_bytes(b"decrypted")
@@ -123,7 +146,7 @@ class StaleTempCleanupTests(VaultTestBase):
         os.utime(old_file, (old_time, old_time))
         os.utime(old_directory, (old_time, old_time))
 
-        fresh_directory = temp_root / "SecureMusicUSB-fresh"
+        fresh_directory = temp_root / "SecureUSB-fresh"
         fresh_directory.mkdir()
         fresh_file = fresh_directory / "track-2.mp3"
         fresh_file.write_bytes(b"in use")

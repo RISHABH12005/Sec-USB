@@ -1,6 +1,6 @@
-"""SecureUSB launcher.
+"""SecureVault launcher.
 
-Run with ``py securemusic_usb.py`` (or ``py -m securemusic``).
+Run with ``py secusb_usb.py`` (or ``py -m secusb``).
 """
 
 from __future__ import annotations
@@ -10,18 +10,18 @@ import sys
 
 def main() -> int:
     try:
-        from securemusic.ui import main as run_app
+        from secusb.ui import main as run_app
     except ModuleNotFoundError as exc:
         missing = exc.name or ""
         if missing.startswith("cryptography"):
             print(
-                "SecureUSB needs the 'cryptography' package.\n\n"
+                "SecureVault needs the 'cryptography' package.\n\n"
                 "Install dependencies with:\n"
                 "  py -m pip install -r requirements.txt\n\n"
                 "Or use a virtual environment:\n"
                 "  py -m venv .venv\n"
                 "  .venv\\Scripts\\python -m pip install -r requirements.txt\n"
-                "  .venv\\Scripts\\python securemusic_usb.py",
+                "  .venv\\Scripts\\python secusb_usb.py",
                 file=sys.stderr,
             )
             return 1

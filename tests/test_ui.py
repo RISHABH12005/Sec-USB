@@ -5,8 +5,8 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 
-from securemusic.ui import SecureMusicApp
-from securemusic.vault import VaultSession
+from secusb.ui import SecusbApp
+from secusb.vault import VaultSession
 from tests.support import PASSWORD, TEST_KDF
 
 
@@ -36,13 +36,13 @@ TK_AVAILABLE = _tk_available()
 @unittest.skipUnless(TK_AVAILABLE, "a graphical display is not available")
 class UiSmokeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="securemusic-ui-test-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="secusb-ui-test-")
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.root = tk.Tk()
         self.root.withdraw()
         self.addCleanup(self._destroy_root)
-        self.app = SecureMusicApp(self.root)
+        self.app = SecusbApp(self.root)
         self.root.update_idletasks()
 
     def _destroy_root(self) -> None:

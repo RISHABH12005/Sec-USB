@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from securemusic import crypto
-from securemusic.errors import AuthenticationError, VaultFormatError
+from secusb import crypto
+from secusb.errors import AuthenticationError, VaultFormatError
 
 PASSWORD = b"Correct horse battery staple 2026"
 TEST_KDF = crypto.ScryptParams(n=2**12, r=8, p=1)
@@ -14,7 +15,7 @@ TEST_KDF = crypto.ScryptParams(n=2**12, r=8, p=1)
 
 class CryptoRoundTripTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="securemusic-crypto-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="secusb-crypto-")
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
 
@@ -79,7 +80,7 @@ class CryptoRoundTripTests(unittest.TestCase):
 
 class CryptoFailureTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="securemusic-crypto-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="secusb-crypto-")
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.packed = crypto.encrypt_bytes(
@@ -141,6 +142,30 @@ class CryptoFailureTests(unittest.TestCase):
     def test_empty_password_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             crypto.derive_key(b"", os.urandom(16), 2**12, 8, 1)
+
+    def test_wrong_password_writes_no_plaintext(self) -> None:
+        dst = io.BytesIO()
+        with self.assertRaises(AuthenticationError):
+            crypto.decrypt_stream(
+                io.BytesIO(self.packed), dst, b"wrong password entirely"
+            )
+        self.assertEqual(dst.getvalue(), b"")
+
+    def test_tampered_ciphertext_writes_no_plaintext(self) -> None:
+        tampered = bytearray(self.packed)
+        tampered[-20] ^= 0x01
+        dst = io.BytesIO()
+        with self.assertRaises(AuthenticationError):
+            crypto.decrypt_stream(io.BytesIO(bytes(tampered)), dst, PASSWORD)
+        self.assertEqual(dst.getvalue(), b"")
+
+    def test_verify_stream_accepts_correct_password(self) -> None:
+        header = crypto.verify_stream(io.BytesIO(self.packed), PASSWORD)
+        self.assertEqual(header.version, crypto.FORMAT_VERSION)
+
+    def test_verify_stream_rejects_wrong_password(self) -> None:
+        with self.assertRaises(AuthenticationError):
+            crypto.verify_stream(io.BytesIO(self.packed), b"nope")
 
 
 class LegacyFormatTests(unittest.TestCase):

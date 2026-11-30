@@ -1,7 +1,7 @@
-#define MyAppName "SecureUSB"
-#define MyAppVersion "1.0.0"
-#define MyPublisher "SecureUSB"
-#define MyExeName "SecureUSB.exe"
+#define MyAppName "SecureVault"
+#define MyAppVersion "1.2.0"
+#define MyPublisher "SecureVault"
+#define MyExeName "SecureVault.exe"
 
 [Setup]
 AppId={{A4DCA7B9-76B7-4A20-A7E2-4FBD7E9D1134}

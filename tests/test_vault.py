@@ -4,21 +4,28 @@ import io
 import os
 import time
 import zipfile
+from pathlib import Path
 from unittest import mock
 
-from securemusic import crypto
-from securemusic.errors import (
+from secusb import crypto, securetmp
+from secusb.errors import (
     AuthenticationError,
     BackupError,
     DuplicateNameError,
     InvalidFilenameError,
     PasswordPolicyError,
+    ReadOnlyError,
     UnknownFileError,
     VaultChangedError,
     VaultFormatError,
     VaultLockedError,
 )
-from securemusic.vault import VaultSession, cleanup_stale_payload_files
+from secusb.vault import (
+    VaultSession,
+    cleanup_stale_payload_files,
+    restore_backup,
+    verify_vault_file,
+)
 from tests.support import PASSWORD, TEST_KDF, WRONG_PASSWORD, VaultTestBase
 
 
@@ -294,7 +301,7 @@ class SafetyTests(VaultTestBase):
         before = self.vault_path.read_bytes()
 
         with mock.patch(
-            "securemusic.vault.ATOMIC_REPLACE",
+            "secusb.vault.ATOMIC_REPLACE",
             side_effect=OSError("simulated replace failure"),
         ):
             with self.assertRaises(OSError):
@@ -317,7 +324,7 @@ class SafetyTests(VaultTestBase):
         backups_before = set(self.backups())
 
         with mock.patch(
-            "securemusic.vault._sha256_file", return_value=b"\x00" * 32
+            "secusb.vault._sha256_file", return_value=b"\x00" * 32
         ):
             with self.assertRaises(BackupError):
                 session.delete_files(["a.mp3"])
@@ -366,23 +373,108 @@ class SafetyTests(VaultTestBase):
         self.assertEqual([entry.name for entry in reopened.list_files()], ["a.mp3"])
 
 
+class VerifyAndRestoreTests(VaultTestBase):
+    def test_verify_vault_file_reports_entries(self) -> None:
+        session = self.create_vault({"a.mp3": b"a", "b.mp3": b"bb"})
+        result = verify_vault_file(self.vault_path, PASSWORD)
+        self.assertEqual([entry.name for entry in result.entries], ["a.mp3", "b.mp3"])
+        self.assertEqual(result.file_count, 2)
+        self.assertEqual(result.total_bytes, 3)
+        self.assertFalse(result.header.is_legacy)
+        session.lock()
+
+    def test_verify_rejects_wrong_password(self) -> None:
+        self.create_vault({"a.mp3": b"a"})
+        with self.assertRaises(AuthenticationError):
+            verify_vault_file(self.vault_path, WRONG_PASSWORD)
+
+    def test_verify_rejects_tampered_vault(self) -> None:
+        self.create_vault({"a.mp3": b"a"})
+        tampered = bytearray(self.vault_path.read_bytes())
+        tampered[-20] ^= 0x01
+        self.vault_path.write_bytes(bytes(tampered))
+        with self.assertRaises(AuthenticationError):
+            verify_vault_file(self.vault_path, PASSWORD)
+
+    def test_session_verify_reports_current_vault(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        result = session.verify()
+        self.assertEqual(result.file_count, 1)
+        self.assertEqual(result.path, self.vault_path)
+
+    def test_restore_backup_copies_verified_vault(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        backup = session.backup_now()
+        target = self.tmp / "restored.smusb"
+        result = restore_backup(backup, target, PASSWORD)
+        self.assertEqual(result.file_count, 1)
+        self.assertEqual(target.read_bytes(), backup.read_bytes())
+        reopened = VaultSession.unlock(target, PASSWORD)
+        self.assertEqual([entry.name for entry in reopened.list_files()], ["a.mp3"])
+
+    def test_restore_refuses_existing_destination(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        backup = session.backup_now()
+        with self.assertRaises(FileExistsError):
+            restore_backup(backup, self.vault_path, PASSWORD)
+        result = restore_backup(backup, self.vault_path, PASSWORD, overwrite=True)
+        self.assertEqual(result.file_count, 1)
+
+    def test_restore_refuses_to_overwrite_the_backup_itself(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        backup = session.backup_now()
+        with self.assertRaises(BackupError):
+            restore_backup(backup, backup, PASSWORD, overwrite=True)
+
+    def test_restore_rejects_tampered_backup(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        backup = session.backup_now()
+        tampered = bytearray(backup.read_bytes())
+        tampered[-20] ^= 0x01
+        backup.write_bytes(bytes(tampered))
+        target = self.tmp / "restored.smusb"
+        with self.assertRaises(AuthenticationError):
+            restore_backup(backup, target, PASSWORD)
+        self.assertFalse(target.exists())
+
+
+class PrivateScratchTests(VaultTestBase):
+    def test_scratch_files_are_created_in_private_dir(self) -> None:
+        seen: list[Path] = []
+        original = securetmp.make_temp_file
+
+        def spy(prefix: str, suffix: str = "") -> tuple[int, str]:
+            fd, path = original(prefix, suffix)
+            seen.append(Path(path))
+            return fd, path
+
+        with mock.patch("secusb.securetmp.make_temp_file", side_effect=spy):
+            session = self.create_vault({"a.mp3": b"payload"})
+            session.add_files([self.make_source("b.mp3", b"more payload")])
+
+        self.assertTrue(seen)
+        private = securetmp.private_dir()
+        for path in seen:
+            self.assertEqual(path.parent, private)
+
+
 class StalePayloadCleanupTests(VaultTestBase):
     def test_removes_only_old_matching_regular_files(self) -> None:
         root = self.tmp / "temp"
         root.mkdir()
         old_time = time.time() - 2 * 24 * 60 * 60
         expected = []
-        for prefix in ("securemusic-payload-", "securemusic-new-", "securemusic-empty-"):
+        for prefix in ("secusb-payload-", "secusb-new-", "secusb-empty-"):
             path = root / f"{prefix}scratch.zip"
             path.write_bytes(b"plaintext")
             os.utime(path, (old_time, old_time))
             expected.append(path)
-        fresh = root / "securemusic-payload-fresh.zip"
+        fresh = root / "secusb-payload-fresh.zip"
         fresh.write_bytes(b"plaintext")
         unrelated = root / "unrelated-old.zip"
         unrelated.write_bytes(b"keep")
         os.utime(unrelated, (old_time, old_time))
-        directory = root / "securemusic-payload-dir"
+        directory = root / "secusb-payload-dir"
         directory.mkdir()
 
         removed, failed = cleanup_stale_payload_files(
@@ -418,14 +510,22 @@ class MaliciousVaultTests(VaultTestBase):
             )
 
     def test_path_traversal_members_are_rejected(self) -> None:
-        for index, bad_name in enumerate(
-            ("../evil.mp3", "..\\evil.mp3", "C:\\evil.mp3", "folder/evil.mp3")
-        ):
+        for index, bad_name in enumerate(("../evil.mp3", "..\\evil.mp3", "C:\\evil.mp3")):
             with self.subTest(name=bad_name):
                 path = self.tmp / f"bad-{index}.smusb"
                 self._encrypt_zip(path, [(bad_name, b"x")])
                 with self.assertRaises(VaultFormatError):
                     VaultSession.unlock(path, PASSWORD)
+
+    def test_nested_member_paths_are_accepted(self) -> None:
+        path = self.tmp / "nested.smusb"
+        self._encrypt_zip(path, [("folder/evil.mp3", b"x")])
+        session = VaultSession.unlock(path, PASSWORD)
+        try:
+            names = [entry.name for entry in session.list_entries()]
+            self.assertIn("folder/evil.mp3", names)
+        finally:
+            session.lock()
 
     def test_reserved_or_invalid_member_names_are_rejected(self) -> None:
         for index, bad_name in enumerate(("CON.mp3", "bad?.mp3", "trailing. ")):
@@ -441,11 +541,21 @@ class MaliciousVaultTests(VaultTestBase):
         with self.assertRaises(VaultFormatError):
             VaultSession.unlock(path, PASSWORD)
 
-    def test_directory_entries_are_rejected(self) -> None:
+    def test_directory_entries_are_accepted(self) -> None:
         path = self.tmp / "directory.smusb"
-        self._encrypt_zip(path, [("folder/", b"")])
-        with self.assertRaises(VaultFormatError):
-            VaultSession.unlock(path, PASSWORD)
+        self._encrypt_zip(path, [("folder/", b""), ("folder/song.mp3", b"x")])
+        session = VaultSession.unlock(path, PASSWORD)
+        try:
+            entries = {entry.name: entry for entry in session.list_entries()}
+            self.assertIn("folder/", entries)
+            self.assertTrue(entries["folder/"].is_dir)
+            self.assertEqual(entries["folder/song.mp3"].size, 1)
+            # file_count excludes folders
+            result = verify_vault_file(path, PASSWORD)
+            self.assertEqual(result.file_count, 1)
+            self.assertEqual(result.dir_count, 1)
+        finally:
+            session.lock()
 
     def test_authenticated_non_zip_payload_is_rejected(self) -> None:
         path = self.tmp / "notzip.smusb"
@@ -510,3 +620,33 @@ class LegacyVaultTests(VaultTestBase):
         self.assertFalse(reopened.is_legacy)
         reopened.extract(["legacy.mp3"], self.dest)
         self.assertEqual((self.dest / "legacy.mp3").read_bytes(), b"old song")
+
+
+class ReadOnlyModeTests(VaultTestBase):
+    def test_toggle_and_property(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        self.assertFalse(session.read_only)
+        session.set_read_only(True)
+        self.assertTrue(session.read_only)
+        session.set_read_only(False)
+        self.assertFalse(session.read_only)
+
+    def test_mutations_are_refused_and_vault_unchanged(self) -> None:
+        session = self.create_vault({"a.mp3": b"a"})
+        before = self.vault_path.read_bytes()
+        session.set_read_only(True)
+        with self.assertRaises(ReadOnlyError):
+            session.add_files([self.make_source("b.mp3", b"b")])
+        with self.assertRaises(ReadOnlyError):
+            session.rename_file("a.mp3", "c.mp3")
+        with self.assertRaises(ReadOnlyError):
+            session.delete_files(["a.mp3"])
+        self.assertEqual(self.vault_path.read_bytes(), before)
+        self.assertEqual([entry.name for entry in session.list_files()], ["a.mp3"])
+        self.assertEqual(self.backups(), [])
+
+    def test_reading_and_extracting_still_work(self) -> None:
+        session = self.create_vault({"a.mp3": b"payload"})
+        session.set_read_only(True)
+        session.extract(["a.mp3"], self.dest)
+        self.assertEqual((self.dest / "a.mp3").read_bytes(), b"payload")

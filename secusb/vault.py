@@ -31,13 +31,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import crypto
+from . import crypto, securetmp
 from .errors import (
     BackupError,
     DuplicateNameError,
     InsufficientSpaceError,
     InvalidFilenameError,
     PasswordPolicyError,
+    ReadOnlyError,
     SecureUSBError,
     UnknownFileError,
     VaultChangedError,
@@ -46,12 +47,19 @@ from .errors import (
     VaultTooLargeError,
 )
 from .filenames import (
+    folder_entry_name,
+    is_vault_under,
+    normalize_vault_path,
     numbered_destination,
-    safe_destination,
+    safe_vault_destination,
     sanitize_filename,
-    unique_filename,
-    validate_filename,
+    unique_vault_path,
+    validate_vault_path_segments,
+    vault_join,
+    vault_name_key,
+    vault_parent,
 )
+from .locking import vault_lock
 
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 1024
@@ -60,6 +68,7 @@ MAX_PASSWORD_BYTES = MAX_PASSWORD_LENGTH * 4
 
 CHUNK_SIZE = 1024 * 1024
 BACKUP_PREFIX = ".backup-"
+MAX_ENTRIES = 10_000
 
 # Keep under the FAT32 single-file limit (4 GiB - 1 byte) with room for
 # filesystem overhead.  Vaults on exFAT/NTFS can still be up to this limit.
@@ -74,13 +83,13 @@ ATOMIC_REPLACE = os.replace
 # They are removed on startup once they are old enough not to belong to a
 # concurrent instance.
 STALE_PAYLOAD_PREFIXES = (
+    "secusb-payload-",
+    "secusb-new-",
+    "secusb-empty-",
+    # Legacy prefixes remain eligible for cleanup after an upgrade.
     "secureusb-payload-",
     "secureusb-new-",
     "secureusb-empty-",
-    # Legacy prefixes remain eligible for cleanup after an upgrade.
-    "securemusic-payload-",
-    "securemusic-new-",
-    "securemusic-empty-",
 )
 STALE_PAYLOAD_MAX_AGE = 24 * 60 * 60
 
@@ -89,6 +98,7 @@ STALE_PAYLOAD_MAX_AGE = 24 * 60 * 60
 class VaultEntry:
     name: str
     size: int
+    is_dir: bool = False
 
 
 @dataclass
@@ -111,6 +121,27 @@ class ExtractResult:
 class DeleteResult:
     removed: list[str] = field(default_factory=list)
     backup: Path | None = None
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    """Outcome of authenticating and inspecting a vault or backup."""
+
+    path: Path
+    header: crypto.VaultHeader
+    entries: tuple[VaultEntry, ...]
+
+    @property
+    def file_count(self) -> int:
+        return sum(1 for entry in self.entries if not entry.is_dir)
+
+    @property
+    def dir_count(self) -> int:
+        return sum(1 for entry in self.entries if entry.is_dir)
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(entry.size for entry in self.entries)
 
 
 class VaultSession:
@@ -136,6 +167,7 @@ class VaultSession:
         self._signature = signature
         self._lock = threading.RLock()
         self._params = crypto.ScryptParams(n=header.n, r=header.r, p=header.p)
+        self._read_only = False
 
     # ------------------------------------------------------------------ state
 
@@ -146,6 +178,15 @@ class VaultSession:
     @property
     def unlocked(self) -> bool:
         return self._password is not None
+
+    @property
+    def read_only(self) -> bool:
+        return self._read_only
+
+    def set_read_only(self, read_only: bool) -> None:
+        """Lock changes to the vault (or unlock them again)."""
+        with self._lock:
+            self._read_only = bool(read_only)
 
     @property
     def header(self) -> crypto.VaultHeader | None:
@@ -159,10 +200,22 @@ class VaultSession:
     def kdf_params(self) -> crypto.ScryptParams:
         return self._params
 
-    def list_files(self) -> list[VaultEntry]:
+    def list_entries(self, *, include_dirs: bool = True) -> list[VaultEntry]:
+        """Return entries, folders first when ``include_dirs`` is true."""
         with self._lock:
             self._ensure_unlocked()
-            return sorted(self._entries.values(), key=lambda entry: entry.name.casefold())
+            entries = [
+                entry
+                for entry in self._entries.values()
+                if include_dirs or not entry.is_dir
+            ]
+            return sorted(
+                entries, key=lambda entry: (entry.is_dir, vault_name_key(entry.name))
+            )
+
+    def list_files(self) -> list[VaultEntry]:
+        """Return non-folder entries (backward-compatible name)."""
+        return self.list_entries(include_dirs=False)
 
     def ensure_current(self) -> None:
         with self._lock:
@@ -196,6 +249,17 @@ class VaultSession:
         """
         vault_path = Path(path)
         validate_new_password(password)
+        with vault_lock(vault_path):
+            return cls._create_locked(vault_path, password, params=params)
+
+    @classmethod
+    def _create_locked(
+        cls,
+        vault_path: Path,
+        password: str,
+        *,
+        params: crypto.ScryptParams | None = None,
+    ) -> VaultSession:
         if vault_path.exists():
             raise FileExistsError(
                 f"A file already exists at {vault_path.name!r}; refusing to overwrite it."
@@ -206,7 +270,7 @@ class VaultSession:
             )
 
         password_bytes = _password_to_bytes(password)
-        zip_fd, zip_path = tempfile.mkstemp(prefix="secureusb-empty-", suffix=".zip")
+        zip_fd, zip_path = securetmp.make_temp_file(prefix="secusb-empty-", suffix=".zip")
         os.close(zip_fd)
         tmp_fd, tmp_path = tempfile.mkstemp(
             prefix=f".{vault_path.name}.tmp-", dir=str(vault_path.parent)
@@ -283,8 +347,8 @@ class VaultSession:
         try:
             header = crypto.read_header(vault_path)
             signature = _signature(vault_path)
-            payload_fd, payload_path = tempfile.mkstemp(
-                prefix="secureusb-payload-", suffix=".zip"
+            payload_fd, payload_path = securetmp.make_temp_file(
+                prefix="secusb-payload-", suffix=".zip"
             )
             os.close(payload_fd)
             payload_fd = None
@@ -311,18 +375,18 @@ class VaultSession:
 
     # ------------------------------------------------------------- operations
 
-    def add_files(self, paths: Iterable[str | os.PathLike[str]]) -> AddResult:
-        with self._lock:
+    def add_files(
+        self,
+        paths: Iterable[str | os.PathLike[str]],
+        *,
+        folder: str = "",
+    ) -> AddResult:
+        with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
-
-            taken = {name.casefold() for name in self._entries}
-            prepared: list[tuple[Path, str, int]] = []
-            renamed: list[tuple[str, str]] = []
+            pairs: list[tuple[Path, str, int]] = []
             skipped: list[tuple[str, str]] = []
-            total_new = 0
             vault_resolved = _try_resolve(self._path)
-
             for raw in paths:
                 source = Path(raw)
                 if vault_resolved is not None and _try_resolve(source) == vault_resolved:
@@ -340,77 +404,273 @@ class VaultSession:
                     raise VaultTooLargeError(
                         f"{source.name!r} is larger than the supported vault size."
                     )
+                pairs.append((source, source.name, size))
+            return self._add_prepared(pairs, folder=folder, skipped=skipped)
 
-                cleaned = sanitize_filename(source.name)
-                final_name = unique_filename(cleaned, taken)
-                if final_name != source.name:
-                    renamed.append((source.name, final_name))
-                taken.add(final_name.casefold())
-                total_new += size
-                prepared.append((source, final_name, size))
+    def add_tree(
+        self, root: str | os.PathLike[str], *, folder: str = ""
+    ) -> AddResult:
+        """Import every file under ``root`` (symlinks skipped) into ``folder``."""
+        with vault_lock(self._path), self._lock:
+            self._ensure_unlocked()
+            self._verify_unchanged()
+            root_path = Path(root)
+            if not root_path.is_dir():
+                raise SecureUSBError(
+                    f"The folder {str(root_path)!r} does not exist."
+                )
+            pairs: list[tuple[Path, str, int]] = []
+            skipped: list[tuple[str, str]] = []
+            vault_resolved = _try_resolve(self._path)
+            for dirpath, dirnames, filenames in os.walk(
+                root_path, followlinks=False
+            ):
+                dirnames[:] = [
+                    name
+                    for name in dirnames
+                    if not (Path(dirpath) / name).is_symlink()
+                ]
+                for name in filenames:
+                    source = Path(dirpath) / name
+                    if source.is_symlink() or not source.is_file():
+                        continue
+                    if vault_resolved is not None and _try_resolve(source) == vault_resolved:
+                        skipped.append((str(source), "That is the vault file itself."))
+                        continue
+                    try:
+                        size = source.stat().st_size
+                    except OSError as exc:
+                        skipped.append((str(source), f"Could not read the file: {exc}"))
+                        continue
+                    if size > MAX_VAULT_BYTES:
+                        raise VaultTooLargeError(
+                            f"{source.name!r} is larger than the supported vault size."
+                        )
+                    rel = source.relative_to(root_path).as_posix()
+                    pairs.append((source, rel, size))
+            return self._add_prepared(
+                pairs, folder=folder, preserve_subfolders=True, skipped=skipped
+            )
 
-            if not prepared:
-                return AddResult(skipped=skipped)
+    def _add_prepared(
+        self,
+        pairs: list[tuple[Path, str, int]],
+        *,
+        folder: str,
+        preserve_subfolders: bool = False,
+        skipped: list[tuple[str, str]],
+    ) -> AddResult:
+        taken = {vault_name_key(name) for name in self._entries}
+        prepared: list[tuple[Path, str, int]] = []
+        renamed: list[tuple[str, str]] = []
+        total_new = 0
 
-            existing_total = sum(entry.size for entry in self._entries.values())
-            if existing_total + total_new > MAX_VAULT_BYTES:
+        for source, arcname, size in pairs:
+            if preserve_subfolders:
+                cleaned = validate_vault_path_segments(arcname)
+            else:
+                cleaned = sanitize_filename(arcname)
+            candidate = vault_join(folder, cleaned) if folder.strip() else cleaned
+            final_name = unique_vault_path(candidate, taken)
+            if final_name != arcname:
+                renamed.append((arcname, final_name))
+            taken.add(vault_name_key(final_name))
+            total_new += size
+            prepared.append((source, final_name, size))
+
+        if not prepared:
+            return AddResult(skipped=skipped)
+
+        if len(self._entries) + len(prepared) > MAX_ENTRIES:
+            raise VaultTooLargeError(
+                "The vault would contain more entries than this app supports."
+            )
+
+        existing_total = sum(
+            entry.size for entry in self._entries.values() if not entry.is_dir
+        )
+        if existing_total + total_new > MAX_VAULT_BYTES:
+            raise VaultTooLargeError(
+                "The new files would make the vault larger than the supported "
+                "limit (about 4 GiB, the FAT32 single-file limit)."
+            )
+
+        implied_dirs: set[str] = set()
+        for _, final_name, _ in prepared:
+            parent = vault_parent(final_name)
+            while parent:
+                if (
+                    vault_name_key(parent) not in taken
+                    and parent not in implied_dirs
+                ):
+                    implied_dirs.add(parent)
+                parent = vault_parent(parent)
+
+        entry_by_key = {
+            vault_name_key(name): entry for name, entry in self._entries.items()
+        }
+        for directory in sorted(implied_dirs):
+            existing = entry_by_key.get(vault_name_key(directory))
+            if existing is not None and not existing.is_dir:
+                raise SecureUSBError(
+                    f"Cannot place files inside {directory!r}; it is a file, "
+                    "not a folder."
+                )
+
+        def build(source_zip: zipfile.ZipFile, target_zip: zipfile.ZipFile) -> None:
+            for name in list(self._entries):
+                _copy_member(source_zip, target_zip, name)
+            for directory in sorted(implied_dirs):
+                target_zip.writestr(folder_entry_name(directory), b"")
+            for source, final_name, _size in prepared:
+                with open(source, "rb") as src, target_zip.open(
+                    final_name, "w"
+                ) as dst:
+                    shutil.copyfileobj(src, dst, CHUNK_SIZE)
+
+        backup = self._commit(build)
+        return AddResult(
+            added=[name for _, name, _ in prepared],
+            renamed=renamed,
+            skipped=skipped,
+            total_bytes=total_new,
+            backup=backup,
+        )
+
+    def create_folder(self, path: str) -> str | None:
+        """Create a folder, including any missing parents.
+
+        Returns the normalised folder path, or ``None`` when it already exists.
+        Raises :class:`SecureUSBError` when a file already uses that name.
+        """
+        with vault_lock(self._path), self._lock:
+            self._ensure_unlocked()
+            self._ensure_writable()
+            self._verify_unchanged()
+            final = normalize_vault_path(path)
+            taken_keys = {vault_name_key(name) for name in self._entries}
+            entry_by_key = {
+                vault_name_key(name): entry for name, entry in self._entries.items()
+            }
+            if vault_name_key(final) in taken_keys:
+                existing = entry_by_key[vault_name_key(final)]
+                if existing.is_dir:
+                    return None
+                raise SecureUSBError(
+                    f"Cannot create folder {final!r}; a file with that name exists."
+                )
+            directories: list[str] = []
+            parent = vault_parent(final)
+            while parent:
+                if vault_name_key(parent) not in taken_keys:
+                    directories.append(parent)
+                    taken_keys.add(vault_name_key(parent))
+                parent = vault_parent(parent)
+            directories.append(final)
+            if len(self._entries) + len(directories) > MAX_ENTRIES:
                 raise VaultTooLargeError(
-                    "The new files would make the vault larger than the supported "
-                    "limit (about 4 GiB, the FAT32 single-file limit)."
+                    "The vault would contain more entries than this app supports."
                 )
 
             def build(source_zip: zipfile.ZipFile, target_zip: zipfile.ZipFile) -> None:
                 for name in list(self._entries):
                     _copy_member(source_zip, target_zip, name)
-                for source, final_name, _size in prepared:
-                    with open(source, "rb") as src, target_zip.open(final_name, "w") as dst:
-                        shutil.copyfileobj(src, dst, CHUNK_SIZE)
+                for directory in sorted(directories):
+                    target_zip.writestr(folder_entry_name(directory), b"")
 
-            backup = self._commit(build)
-            return AddResult(
-                added=[name for _, name, _ in prepared],
-                renamed=renamed,
-                skipped=skipped,
-                total_bytes=total_new,
-                backup=backup,
-            )
+            self._commit(build)
+            return final
 
     def rename_file(
         self, current_name: str, new_name: str
     ) -> Path | None:
-        with self._lock:
+        """Rename ``current_name`` to ``new_name`` (a vault path, folders allowed).
+
+        Renaming a folder renames every entry beneath it.  Returns ``None`` when
+        the name did not change.
+        """
+        with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
             actual = self._resolve(current_name)
             if not isinstance(new_name, str):
-                raise InvalidFilenameError("The new filename must be text.")
+                raise InvalidFilenameError("The new name must be text.")
             new_name = new_name.strip()
-            new_name = validate_filename(new_name)
-            if new_name == actual:
+            final = normalize_vault_path(new_name)
+            entry_by_key = {
+                vault_name_key(name): entry for name, entry in self._entries.items()
+            }
+            parent = vault_parent(final)
+            if parent:
+                existing = entry_by_key.get(vault_name_key(parent))
+                if existing is not None and not existing.is_dir:
+                    raise InvalidFilenameError(
+                        f"Cannot place {final!r} inside {parent!r}; it is a file, "
+                        "not a folder."
+                    )
+            base_actual = actual.rstrip("/")
+            base_final = final.rstrip("/")
+            if base_final == base_actual:
                 return None
-            if new_name.casefold() in {
-                name.casefold() for name in self._entries if name != actual
-            }:
-                raise DuplicateNameError(
-                    f"A file named {new_name!r} already exists in this vault."
+            is_dir = self._entries[actual].is_dir
+            if is_dir and (final + "/").startswith(actual):
+                raise InvalidFilenameError(
+                    "Cannot move a folder inside one of its own subfolders."
                 )
+            # Collision with any entry that is not being renamed.
+            if any(
+                vault_name_key(name) == vault_name_key(final) and name != actual
+                for name in self._entries
+            ):
+                raise DuplicateNameError(
+                    f"A file or folder named {final!r} already exists in this vault."
+                )
+
+            # Move a whole subtree when ``actual`` is a folder.
+            prefix = actual  # ends with "/" for folders
+            new_prefix = final + "/" if is_dir else final
+            mapping: dict[str, str] = {}
+            for name in list(self._entries):
+                if name == actual:
+                    mapping[name] = new_prefix
+                elif is_dir and name.startswith(prefix):
+                    mapping[name] = new_prefix + name[len(prefix):]
+
+            # Make sure nothing unmoved lands on a moved-to name.
+            moved_keys = {vault_name_key(dest) for dest in mapping.values()}
+            for name in self._entries:
+                if name not in mapping and vault_name_key(name) in moved_keys:
+                    raise DuplicateNameError(
+                        f"A file or folder named {final!r} already exists in this vault."
+                    )
 
             def build(source_zip: zipfile.ZipFile, target_zip: zipfile.ZipFile) -> None:
                 for name in list(self._entries):
-                    destination = new_name if name == actual else name
+                    destination = mapping.get(name, name)
                     _copy_member(source_zip, target_zip, name, destination)
 
             return self._commit(build)
 
     def delete_files(self, names: Iterable[str]) -> DeleteResult:
-        with self._lock:
+        with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
             names_list = list(names)
             if not names_list:
                 raise UnknownFileError("No files were selected.")
-            removed = [self._resolve(name) for name in names_list]
-            removed_set = set(removed)
+            removed: list[str] = []
+            removed_set: set[str] = set()
+            for name in names_list:
+                actual = self._resolve(name)
+                if actual in removed_set:
+                    continue
+                if self._entries[actual].is_dir:
+                    for other in self._entries:
+                        if other != actual and is_vault_under(other, actual):
+                            removed.append(other)
+                            removed_set.add(other)
+                removed.append(actual)
+                removed_set.add(actual)
 
             def build(source_zip: zipfile.ZipFile, target_zip: zipfile.ZipFile) -> None:
                 for name in list(self._entries):
@@ -445,18 +705,49 @@ class VaultSession:
                     f"The destination folder {str(dest)!r} does not exist."
                 )
 
+            # Expand folder selections to their contents (folders themselves are
+            # recreated on disk); files keep their full vault path.
+            expanded: list[str] = []
+            seen: set[str] = set()
+            for name in selected:
+                if name in seen:
+                    continue
+                seen.add(name)
+                entry = self._entries[name]
+                if entry.is_dir:
+                    expanded.append(name)
+                    for other in self._entries:
+                        if (
+                            other != name
+                            and other not in seen
+                            and is_vault_under(other, name)
+                        ):
+                            seen.add(other)
+                            expanded.append(other)
+                else:
+                    expanded.append(name)
+
             result = ExtractResult()
             try:
                 with self._read_payload() as payload, zipfile.ZipFile(payload, "r") as archive:
-                    for name in selected:
-                        target = safe_destination(dest, name)
+                    for name in expanded:
+                        entry = self._entries[name]
+                        if entry.is_dir:
+                            target = safe_vault_destination(dest, name.rstrip("/"))
+                            target.mkdir(parents=True, exist_ok=True)
+                            result.written.append(target)
+                            continue
+                        target = safe_vault_destination(dest, name)
+                        target.parent.mkdir(parents=True, exist_ok=True)
                         final_target = target
                         if target.exists() and not overwrite:
                             final_target = numbered_destination(target)
                             result.renamed.append((name, final_target.name))
-                        _extract_member(archive, name, final_target, overwrite=overwrite)
+                        _extract_member(
+                            archive, name, final_target, overwrite=overwrite
+                        )
                         result.written.append(final_target)
-                        result.total_bytes += self._entries[name].size
+                        result.total_bytes += entry.size
             except (
                 zipfile.BadZipFile,
                 zlib.error,
@@ -477,9 +768,18 @@ class VaultSession:
             conflicts: list[str] = []
             for name in names:
                 actual = self._resolve(name)
-                target = safe_destination(dest, actual)
+                entry = self._entries[actual]
+                target = safe_vault_destination(dest, actual.rstrip("/"))
                 if target.exists():
                     conflicts.append(actual)
+                elif entry.is_dir:
+                    # A folder selection conflicts if anything inside would
+                    # collide with an existing file.
+                    for other in self._entries:
+                        if other != actual and is_vault_under(other, actual):
+                            other_target = safe_vault_destination(dest, other)
+                            if other_target.exists():
+                                conflicts.append(other)
             return conflicts
 
     def extract_to_file(
@@ -490,6 +790,8 @@ class VaultSession:
             self._ensure_unlocked()
             self._verify_unchanged()
             actual = self._resolve(name)
+            if self._entries[actual].is_dir:
+                raise UnknownFileError("Cannot stream a folder to a single file.")
             target = Path(destination)
             try:
                 with self._read_payload() as payload, zipfile.ZipFile(payload, "r") as archive:
@@ -518,10 +820,25 @@ class VaultSession:
 
     def backup_now(self) -> Path:
         """Create an extra encrypted backup without changing the vault."""
-        with self._lock:
+        with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
             return self._create_backup()
+
+    def verify(self) -> VerifyResult:
+        """Fully authenticate and inspect the open vault.
+
+        This re-reads the file from disk, verifies the AES-GCM tag and checks
+        that the decrypted payload is a valid vault archive.  It is stricter
+        than :meth:`ensure_current`, which only compares file metadata.
+        """
+        with vault_lock(self._path), self._lock:
+            self._ensure_unlocked()
+            self._verify_unchanged()
+            assert self._password is not None
+            result = verify_vault_file(self._path, self._password)
+            self._verify_unchanged()
+            return result
 
     # --------------------------------------------------------------- internals
 
@@ -545,11 +862,20 @@ class VaultSession:
                 "For safety, lock and unlock it again before continuing."
             )
 
+    def _ensure_writable(self) -> None:
+        if self._read_only:
+            raise ReadOnlyError(
+                "The vault is open in read-only mode and cannot be changed."
+            )
+
     def _resolve(self, name: str) -> str:
         if not isinstance(name, str):
             raise UnknownFileError("Invalid file selection.")
-        lookup = {existing.casefold(): existing for existing in self._entries}
-        actual = lookup.get(name.casefold())
+        cleaned = name.strip()
+        if cleaned in self._entries:
+            return cleaned
+        lookup = {vault_name_key(existing): existing for existing in self._entries}
+        actual = lookup.get(vault_name_key(cleaned))
         if actual is None:
             raise UnknownFileError(
                 f"{name!r} is not in the unlocked vault (it may have been removed)."
@@ -561,8 +887,8 @@ class VaultSession:
         with self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
-            fd, payload_path = tempfile.mkstemp(
-                prefix="secureusb-payload-", suffix=".zip"
+            fd, payload_path = securetmp.make_temp_file(
+                prefix="secusb-payload-", suffix=".zip"
             )
             os.close(fd)
             try:
@@ -582,9 +908,10 @@ class VaultSession:
     ) -> Path | None:
         with self._lock:
             self._ensure_unlocked()
+            self._ensure_writable()
             self._verify_unchanged()
-            new_fd, new_zip_path = tempfile.mkstemp(
-                prefix="secureusb-new-", suffix=".zip"
+            new_fd, new_zip_path = securetmp.make_temp_file(
+                prefix="secusb-new-", suffix=".zip"
             )
             os.close(new_fd)
             try:
@@ -633,7 +960,11 @@ class VaultSession:
         needed = new_payload_size + current_size * (2 if backup else 1) + FREE_SPACE_MARGIN
         free = shutil.disk_usage(self._path.parent).free
         if free < needed:
-            detail = "including the deletion backup and temporary files" if backup else "for the temporary update files"
+            detail = (
+                "including the deletion backup and temporary files"
+                if backup
+                else "for the temporary update files"
+            )
             raise InsufficientSpaceError(
                 "Not enough free space for a safe update. "
                 f"About {_fmt_bytes(needed)} is needed ({detail}) "
@@ -656,7 +987,7 @@ class VaultSession:
             if candidate.exists():
                 continue
             temp_candidate = self._path.with_name(
-                f".secureusb-backup-{secrets.token_hex(6)}.tmp"
+                f".secusb-backup-{secrets.token_hex(6)}.tmp"
             )
             try:
                 digest = hashlib.sha256()
@@ -716,6 +1047,140 @@ class VaultSession:
                 _remove_quietly(tmp_path)
 
 
+# --------------------------------------------------------------------- verify
+
+
+def verify_vault_file(
+    path: str | os.PathLike[str],
+    password: str | bytes | bytearray,
+) -> VerifyResult:
+    """Authenticate a vault or backup and validate its decrypted archive.
+
+    Raises:
+        FileNotFoundError: the file does not exist.
+        VaultFormatError: the file is not a supported vault or is damaged.
+        AuthenticationError: the password is wrong or the data was modified.
+    """
+    vault_path = Path(path)
+    if not vault_path.exists():
+        raise FileNotFoundError(f"Vault file not found: {vault_path}")
+    if not vault_path.is_file():
+        raise VaultFormatError("The selected path is not a file.")
+    try:
+        size = vault_path.stat().st_size
+    except OSError as exc:
+        raise VaultFormatError("The vault file could not be read.") from exc
+    if size == 0:
+        raise VaultFormatError("The vault file is empty or incomplete.")
+    if size > MAX_VAULT_BYTES:
+        raise VaultFormatError(
+            "The vault is larger than the supported maximum size of this app."
+        )
+
+    header = crypto.read_header(vault_path)
+    password_bytes = _password_to_bytes(password)
+    fd, payload_path = securetmp.make_temp_file(
+        prefix="secusb-verify-", suffix=".zip"
+    )
+    os.close(fd)
+    try:
+        with open(vault_path, "rb") as src, open(payload_path, "wb") as dst:
+            crypto.decrypt_stream(src, dst, password_bytes)
+        entries = _read_entries(payload_path)
+        ordered = tuple(sorted(entries.values(), key=lambda entry: entry.name.casefold()))
+        return VerifyResult(path=vault_path, header=header, entries=ordered)
+    finally:
+        _wipe(password_bytes)
+        _remove_quietly(payload_path)
+
+
+def restore_backup(
+    backup_path: str | os.PathLike[str],
+    destination: str | os.PathLike[str],
+    password: str | bytes | bytearray,
+    *,
+    overwrite: bool = False,
+) -> VerifyResult:
+    """Verify a backup and restore it to ``destination``.
+
+    The backup is fully authenticated before anything is written.  The copy
+    is fsynced and atomically renamed, and the restored file is verified
+    again.  ``overwrite`` must be explicit; the default refuses to replace an
+    existing file.
+
+    Raises:
+        FileExistsError: the destination exists and ``overwrite`` is false.
+        BackupError: the copy failed its integrity check.
+        Plus the errors from :func:`verify_vault_file`.
+    """
+    source = Path(backup_path)
+    dest = Path(destination)
+    verify_vault_file(source, password)
+
+    if _try_resolve(source) == _try_resolve(dest):
+        raise BackupError("Choose a different destination for the restored vault.")
+    if not dest.parent.is_dir():
+        raise FileNotFoundError(f"The folder {str(dest.parent)!r} does not exist.")
+
+    with vault_lock(dest):
+        if dest.exists() and not overwrite:
+            raise FileExistsError(
+                f"A file already exists at {dest.name!r}; choose another name "
+                "or allow overwriting."
+            )
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{dest.name}.restore-", dir=str(dest.parent)
+        )
+        os.close(fd)
+        reserved = False
+        try:
+            digest = hashlib.sha256()
+            with open(source, "rb") as src, open(tmp_path, "wb") as dst:
+                while True:
+                    chunk = src.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
+
+            if _sha256_file(Path(tmp_path)) != digest.digest():
+                raise BackupError(
+                    "The restored copy failed verification and was removed."
+                )
+
+            if not overwrite:
+                try:
+                    reserved_fd = os.open(
+                        dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                    )
+                except FileExistsError as exc:
+                    raise FileExistsError(
+                        f"A file already exists at {dest.name!r}; choose another "
+                        "name or allow overwriting."
+                    ) from exc
+                os.close(reserved_fd)
+                reserved = True
+
+            ATOMIC_REPLACE(tmp_path, str(dest))
+            tmp_path = ""
+            reserved = False
+        except BaseException:
+            if reserved:
+                try:
+                    if dest.exists() and dest.stat().st_size == 0:
+                        dest.unlink()
+                except OSError:
+                    pass
+            raise
+        finally:
+            if tmp_path:
+                _remove_quietly(tmp_path)
+
+    return verify_vault_file(dest, password)
+
+
 # --------------------------------------------------------------------- helpers
 
 
@@ -759,6 +1224,10 @@ def _wipe(buffer: bytearray | None) -> None:
         buffer[index] = 0
 
 
+def _is_symlink(info: zipfile.ZipInfo) -> bool:
+    return (info.external_attr >> 16) & 0o170000 == 0o120000
+
+
 def _read_entries(zip_path: str) -> dict[str, VaultEntry]:
     entries: dict[str, VaultEntry] = {}
     seen: set[str] = set()
@@ -766,30 +1235,53 @@ def _read_entries(zip_path: str) -> dict[str, VaultEntry]:
     try:
         with zipfile.ZipFile(zip_path, "r") as archive:
             for info in archive.infolist():
-                if info.is_dir():
+                if _is_symlink(info):
                     raise VaultFormatError(
-                        "The vault contains directory entries, which this app does not create."
+                        "The vault contains a symbolic link and was not opened."
                     )
+                is_dir = info.is_dir()
+                raw = info.filename.rstrip("/") if is_dir else info.filename
                 try:
-                    name = validate_filename(info.filename)
+                    cleaned = validate_vault_path_segments(raw)
                 except InvalidFilenameError as exc:
                     raise VaultFormatError(
-                        "The vault contains an unsafe filename and was not opened."
+                        "The vault contains an unsafe path and was not opened."
                     ) from exc
-                key = name.casefold()
+                name = cleaned + "/" if is_dir else cleaned
+                key = vault_name_key(name)
                 if key in seen:
                     raise VaultFormatError(
-                        "The vault contains duplicate filenames and was not opened."
+                        "The vault contains duplicate paths and was not opened."
+                    )
+                if len(entries) >= MAX_ENTRIES:
+                    raise VaultFormatError(
+                        "The vault contains more entries than this app supports."
                     )
                 if info.file_size < 0:
                     raise VaultFormatError("The vault contains an invalid file size.")
-                total += info.file_size
+                size = 0 if is_dir else info.file_size
+                total += size
                 if total > MAX_TOTAL_PLAINTEXT_BYTES:
                     raise VaultFormatError(
                         "The vault payload is larger than this app supports."
                     )
                 seen.add(key)
-                entries[name] = VaultEntry(name=name, size=info.file_size)
+                entries[name] = VaultEntry(name=name, size=size, is_dir=is_dir)
+
+        # A file and a folder cannot share any ancestor path (for example a file
+        # named "docs" blocks "docs/x.txt" from existing on disk).
+        by_key = {vault_name_key(name): entry for name, entry in entries.items()}
+        for name, entry in entries.items():
+            if entry.is_dir:
+                continue
+            parent = vault_parent(name)
+            while parent:
+                blocking = by_key.get(vault_name_key(parent))
+                if blocking is not None and not blocking.is_dir:
+                    raise VaultFormatError(
+                        f"The vault path {parent!r} is both a file and a folder."
+                    )
+                parent = vault_parent(parent)
     except zipfile.BadZipFile as exc:
         raise VaultFormatError(
             "The decrypted data is not a valid vault archive; the vault may be damaged."
@@ -864,9 +1356,11 @@ def _copy_member(
     target_name: str | None = None,
 ) -> None:
     info = source_zip.getinfo(source_name)
-    with source_zip.open(info, "r") as src, target_zip.open(
-        target_name or source_name, "w"
-    ) as dst:
+    dest = target_name or source_name
+    if info.is_dir() or dest.endswith("/"):
+        target_zip.writestr(dest if dest.endswith("/") else dest + "/", b"")
+        return
+    with source_zip.open(info, "r") as src, target_zip.open(dest, "w") as dst:
         _stream_member(src, dst, info.file_size)
 
 
@@ -884,7 +1378,7 @@ def _extract_member(
 
     if overwrite:
         fd, tmp_path = tempfile.mkstemp(
-            prefix=".secureusb-extract-", dir=str(target.parent)
+            prefix=".secusb-extract-", dir=str(target.parent)
         )
         try:
             with os.fdopen(fd, "wb") as dst, archive.open(info, "r") as src:
