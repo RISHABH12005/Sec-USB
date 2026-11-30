@@ -797,7 +797,6 @@ class DashboardPage(Page):
             font=(FONT, 9),
             anchor="w",
         )
-        self._recent_empty.pack(anchor="w")
 
     def _stat_card(self, parent: tk.Misc, label: str, value: str) -> tk.Label:
         card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
@@ -835,27 +834,38 @@ class DashboardPage(Page):
 
     def _refresh_recents(self) -> None:
         for child in self._recent_list.winfo_children():
+            if child is self._recent_empty:
+                continue
             child.destroy()
         session = self.app.session
         if session is None or not session.unlocked:
-            self._recent_empty.pack(anchor="w")
+            self._recent_empty.pack(anchor="w", padx=16, pady=16)
             return
         vault = str(session.path)
         recent_paths = library.get_recent(vault)
+        entries = {e.name: e for e in session.list_entries()}
         if not recent_paths:
-            self._recent_empty.pack(anchor="w")
+            self._recent_empty.pack(anchor="w", padx=16, pady=16)
             return
-        self._recent_empty.pack_forget()
+        try:
+            self._recent_empty.pack_forget()
+        except tk.TclError:
+            pass
         for path in recent_paths[:8]:
+            clean_path = path.replace("\\", "/")
+            # Strip Windows drive letter (e.g., "C:/..." -> "/...")
+            if len(clean_path) >= 2 and clean_path[1] == "/":
+                clean_path = clean_path[2:]
+            entries.get(clean_path)
             row = tk.Frame(self._recent_list, bg=SURFACE_ALT)
             row.pack(fill="x", pady=2)
             row.columnconfigure(1, weight=1)
             tk.Label(
-                row, text=vault_basename(path), bg=SURFACE_ALT, fg=FG,
+                row, text=vault_basename(clean_path), bg=SURFACE_ALT, fg=FG,
                 font=(FONT, 9), anchor="w",
             ).grid(row=0, column=0, sticky="w", padx=8, pady=4)
             tk.Label(
-                row, text=path, bg=SURFACE_ALT, fg=MUTED,
+                row, text=clean_path, bg=SURFACE_ALT, fg=MUTED,
                 font=(FONT, 8), anchor="w",
             ).grid(row=0, column=1, sticky="ew", padx=8, pady=4)
 
@@ -880,7 +890,7 @@ class VaultPage(Page):
         top.columnconfigure(1, weight=1)
         self._vault_pill = tk.Label(
             top,
-            text="No vault open",
+            text="LOCKED",
             bg=SURFACE_ALT,
             fg=ACCENT_STRONG,
             padx=10,
@@ -2012,6 +2022,27 @@ class AboutPage(Page):
 class SecusbApp:
     """Main application window."""
 
+    def _fit_window(self) -> None:
+        """Size the window to fit its content."""
+        self.root.update_idletasks()
+        self.root.geometry("")
+
+    @property
+    def state_pill(self) -> tk.Label:
+        """The state pill label on the vault page."""
+        vault_page = self._pages.get("vault")
+        if vault_page is not None:
+            return vault_page._vault_pill
+        raise AttributeError("Vault page not loaded")
+
+    @property
+    def btn_add(self) -> ttk.Button:
+        """The Add files button on the vault page."""
+        vault_page = self._pages.get("vault")
+        if vault_page is not None:
+            return vault_page.btn_add
+        raise AttributeError("Vault page not loaded")
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.session: VaultSession | None = None
@@ -2879,6 +2910,14 @@ class SecusbApp:
             message += f" Encrypted backup: {result.backup.name}"
         self._set_status(message, "success")
         log_event("files_removed", count=len(result.removed))
+
+    def _after_rename(self, old: str, new: str, backup: Path | None) -> None:
+        self._refresh_all()
+        message = f"Renamed {old!r} to {new!r}."
+        if backup is not None:
+            message += f" Encrypted backup: {backup.name}"
+        self._set_status(message, "success")
+        log_event("file_renamed", count=1)
 
     def backup_now(self) -> None:
         session = self._require_session()
