@@ -43,9 +43,18 @@ jobs:
       - name: Run test suite (Linux graphical display)
         if: runner.os == 'Linux'
         run: xvfb-run -a python -m pytest -q -rs
-      - name: Run test suite (Windows and macOS)
-        if: runner.os != 'Linux'
+      - name: Run test suite (Windows)
+        if: runner.os == 'Windows'
         run: python -m pytest -q -rs
+      - name: Probe native macOS Tk event loop
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          python -u -c "import faulthandler; faulthandler.dump_traceback_later(30); import tkinter as tk; print('creating Tk', flush=True); root=tk.Tk(); print('Tk ready', flush=True); root.withdraw(); root.update_idletasks(); print('Tk events ready', flush=True); root.destroy(); print('Tk closed', flush=True)"
+      - name: Run test suite (macOS, bounded diagnostic)
+        if: runner.os == 'macOS'
+        timeout-minutes: 8
+        run: python -m pytest -vv -rs -o faulthandler_timeout=45
 
   dependency-audit:
     runs-on: ubuntu-24.04
