@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+app_dir=$(dirname -- "$0")/../share/securevault
+exec /usr/bin/python3 -EsB "$app_dir/secusb_usb.py" "$@"

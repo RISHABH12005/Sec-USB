@@ -1,5 +1,10 @@
 # SecureVault 1.2.0 USB Hardware Test Report
 
+This is a historical record from the release-candidate checkout. Earlier notes
+reported different test totals. The current checkout could see `D:\` but
+received access denied, so the physical results below have not been reconfirmed.
+See [project status](PROJECT_STATUS.md) for the current verification.
+
 ## Test Environment
 
 | Field | Value |

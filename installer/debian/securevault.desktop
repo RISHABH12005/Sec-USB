@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SecureVault
+Comment=Manage password-protected vaults
+Exec=securevault
+Icon=dialog-password
+Terminal=false
+Categories=Utility;Security;

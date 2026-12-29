@@ -72,14 +72,21 @@ Out of scope:
   opened with the system default handler; arbitrary extensions are refused so a
   crafted vault entry cannot launch an executable or script.
 
-See [THREAT_MODEL.md](THREAT_MODEL.md) for the full threat analysis.
+See [the threat model](docs/THREAT_MODEL.md) for the full threat analysis.
 
 ## Handling secrets
 
 - The session keeps the password in a wipeable byte buffer and zeroes it on lock.
-- The app never intentionally writes the password, key, plaintext, or filenames to
-  the audit log, configuration, or the vault. The audit log records only event
-  names, counts, sizes, outcomes, and coarse reasons.
+- Audit events exclude passwords, file contents and filenames. Recents are
+  held in memory until lock. State v2 stores SHA-256 fingerprints of Favorites
+  scoped to a vault path hash. Names can still be guessed by testing candidates.
+  The number and ordering of Favorites are visible.
+- After unlock the app atomically replaces recognized v1 local preferences,
+  converting Favorite names to fingerprints and dropping old plaintext history.
+  Saving preferences also writes the sanitized state. A failed atomic replacement
+  leaves the prior file intact. This migration leaves encrypted vaults alone.
+  Old copies in backups and filesystem history may remain. Earlier apps cannot
+  resolve the new Favorite IDs and may discard them if they rewrite preferences.
 - Windows may still page process memory or hold temporary player files open on
   disk; full-disk encryption reduces that exposure.
 

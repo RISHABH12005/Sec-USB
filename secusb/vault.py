@@ -20,6 +20,8 @@ import hashlib
 import os
 import secrets
 import shutil
+import stat
+import struct
 import tempfile
 import threading
 import time
@@ -108,6 +110,7 @@ class AddResult:
     skipped: list[tuple[str, str]] = field(default_factory=list)
     total_bytes: int = 0
     backup: Path | None = None
+    folders_added: int = 0
 
 
 @dataclass
@@ -115,6 +118,7 @@ class ExtractResult:
     written: list[Path] = field(default_factory=list)
     renamed: list[tuple[str, str]] = field(default_factory=list)
     total_bytes: int = 0
+    files: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -380,6 +384,7 @@ class VaultSession:
         paths: Iterable[str | os.PathLike[str]],
         *,
         folder: str = "",
+        allow_rename: bool = True,
     ) -> AddResult:
         with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
@@ -389,6 +394,9 @@ class VaultSession:
             vault_resolved = _try_resolve(self._path)
             for raw in paths:
                 source = Path(raw)
+                if _is_link(source):
+                    skipped.append((str(source), "Link or inaccessible file."))
+                    continue
                 if vault_resolved is not None and _try_resolve(source) == vault_resolved:
                     skipped.append((str(source), "That is the vault file itself."))
                     continue
@@ -405,34 +413,43 @@ class VaultSession:
                         f"{source.name!r} is larger than the supported vault size."
                     )
                 pairs.append((source, source.name, size))
-            return self._add_prepared(pairs, folder=folder, skipped=skipped)
+            return self._add_prepared(
+                pairs, folder=folder, skipped=skipped, allow_rename=allow_rename
+            )
 
     def add_tree(
-        self, root: str | os.PathLike[str], *, folder: str = ""
+        self, root: str | os.PathLike[str], *, folder: str = "", allow_rename: bool = True
     ) -> AddResult:
         """Import every file under ``root`` (symlinks skipped) into ``folder``."""
         with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
             root_path = Path(root)
-            if not root_path.is_dir():
+            if _is_link(root_path) or not root_path.is_dir():
                 raise SecureUSBError(
-                    f"The folder {str(root_path)!r} does not exist."
+                    "Select an existing folder that is not a link."
                 )
             pairs: list[tuple[Path, str, int]] = []
             skipped: list[tuple[str, str]] = []
             vault_resolved = _try_resolve(self._path)
+            directories: dict[str, int] = {}
             for dirpath, dirnames, filenames in os.walk(
                 root_path, followlinks=False
             ):
+                current = Path(dirpath)
+                if current != root_path:
+                    rel = validate_vault_path_segments(current.relative_to(root_path).as_posix())
+                    directories[vault_join(folder, rel)] = int(current.stat().st_mtime)
+                if len(directories) + len(pairs) > MAX_ENTRIES:
+                    raise VaultTooLargeError("Too many entries in this folder.")
                 dirnames[:] = [
                     name
                     for name in dirnames
-                    if not (Path(dirpath) / name).is_symlink()
+                    if not _is_link(Path(dirpath) / name)
                 ]
                 for name in filenames:
                     source = Path(dirpath) / name
-                    if source.is_symlink() or not source.is_file():
+                    if _is_link(source) or not source.is_file():
                         continue
                     if vault_resolved is not None and _try_resolve(source) == vault_resolved:
                         skipped.append((str(source), "That is the vault file itself."))
@@ -448,8 +465,15 @@ class VaultSession:
                         )
                     rel = source.relative_to(root_path).as_posix()
                     pairs.append((source, rel, size))
+                    if len(directories) + len(pairs) > MAX_ENTRIES:
+                        raise VaultTooLargeError("Too many entries in this folder.")
+            if not pairs and not directories and not skipped:
+                # An empty selection root has no children to represent it.
+                leaf = validate_vault_path_segments(root_path.name)
+                directories[vault_join(folder, leaf)] = int(root_path.stat().st_mtime)
             return self._add_prepared(
-                pairs, folder=folder, preserve_subfolders=True, skipped=skipped
+                pairs, folder=folder, preserve_subfolders=True, skipped=skipped,
+                allow_rename=allow_rename, directories=directories,
             )
 
     def _add_prepared(
@@ -457,6 +481,8 @@ class VaultSession:
         pairs: list[tuple[Path, str, int]],
         *,
         folder: str,
+        allow_rename: bool,
+        directories: dict[str, int] | None = None,
         preserve_subfolders: bool = False,
         skipped: list[tuple[str, str]],
     ) -> AddResult:
@@ -471,14 +497,17 @@ class VaultSession:
             else:
                 cleaned = sanitize_filename(arcname)
             candidate = vault_join(folder, cleaned) if folder.strip() else cleaned
+            if not allow_rename and vault_name_key(candidate) in taken:
+                raise DuplicateNameError(candidate)
             final_name = unique_vault_path(candidate, taken)
-            if final_name != arcname:
+            if final_name != candidate or cleaned != arcname:
                 renamed.append((arcname, final_name))
             taken.add(vault_name_key(final_name))
             total_new += size
             prepared.append((source, final_name, size))
 
-        if not prepared:
+        directories = directories or {}
+        if not prepared and not directories:
             return AddResult(skipped=skipped)
 
         if len(self._entries) + len(prepared) > MAX_ENTRIES:
@@ -495,42 +524,48 @@ class VaultSession:
                 "limit (about 4 GiB, the FAT32 single-file limit)."
             )
 
-        implied_dirs: set[str] = set()
-        for _, final_name, _ in prepared:
-            parent = vault_parent(final_name)
+        file_keys = {vault_name_key(n) for n, entry in self._entries.items() if not entry.is_dir}
+        file_keys.update(vault_name_key(name) for _, name, _ in prepared)
+        implied_dirs: dict[str, str] = {}
+        parents = [vault_parent(name) for _, name, _ in prepared]
+        for parent in [*directories, *parents]:
             while parent:
-                if (
-                    vault_name_key(parent) not in taken
-                    and parent not in implied_dirs
-                ):
-                    implied_dirs.add(parent)
+                key = vault_name_key(parent)
+                if key in file_keys:
+                    raise SecureUSBError(f"Cannot import folder {parent!r} over a file.")
+                if key in implied_dirs and implied_dirs[key] != parent:
+                    raise DuplicateNameError(f"Ambiguous folder names under {parent!r}.")
+                if key not in taken:
+                    implied_dirs[key] = parent
                 parent = vault_parent(parent)
-
-        entry_by_key = {
-            vault_name_key(name): entry for name, entry in self._entries.items()
-        }
-        for directory in sorted(implied_dirs):
-            existing = entry_by_key.get(vault_name_key(directory))
-            if existing is not None and not existing.is_dir:
-                raise SecureUSBError(
-                    f"Cannot place files inside {directory!r}; it is a file, "
-                    "not a folder."
-                )
+        if not prepared and not implied_dirs:
+            return AddResult(skipped=skipped)
+        if len(self._entries) + len(prepared) + len(implied_dirs) > MAX_ENTRIES:
+            raise VaultTooLargeError("Too many files and folders for this vault.")
 
         def build(source_zip: zipfile.ZipFile, target_zip: zipfile.ZipFile) -> None:
             for name in list(self._entries):
                 _copy_member(source_zip, target_zip, name)
-            for directory in sorted(implied_dirs):
-                target_zip.writestr(folder_entry_name(directory), b"")
-            for source, final_name, _size in prepared:
-                with open(source, "rb") as src, target_zip.open(
-                    final_name, "w"
-                ) as dst:
-                    shutil.copyfileobj(src, dst, CHUNK_SIZE)
+            for directory in sorted(implied_dirs.values()):
+                info = _zip_info(folder_entry_name(directory), 0, directories.get(directory))
+                target_zip.writestr(info, b"")
+            for source, final_name, size in prepared:
+                if _is_link(source):
+                    raise SecureUSBError("A source is unavailable or has become a link.")
+                with open(source, "rb") as src:
+                    before = os.fstat(src.fileno())
+                    if not stat.S_ISREG(before.st_mode) or before.st_size != size:
+                        raise SecureUSBError("A source file changed during import.")
+                    info = _zip_info(final_name, size, int(before.st_mtime))
+                    with target_zip.open(info, "w") as dst:
+                        _stream_member(src, dst, size)
+                    if os.fstat(src.fileno()).st_mtime_ns != before.st_mtime_ns:
+                        raise SecureUSBError("A source file changed during import.")
 
         backup = self._commit(build)
         return AddResult(
             added=[name for _, name, _ in prepared],
+            folders_added=len(implied_dirs),
             renamed=renamed,
             skipped=skipped,
             total_bytes=total_new,
@@ -728,13 +763,16 @@ class VaultSession:
                     expanded.append(name)
 
             result = ExtractResult()
+            new_dirs: list[tuple[Path, zipfile.ZipInfo]] = []
             try:
                 with self._read_payload() as payload, zipfile.ZipFile(payload, "r") as archive:
                     for name in expanded:
                         entry = self._entries[name]
                         if entry.is_dir:
                             target = safe_vault_destination(dest, name.rstrip("/"))
-                            target.mkdir(parents=True, exist_ok=True)
+                            if not target.exists():
+                                target.mkdir(parents=True, exist_ok=True)
+                                new_dirs.append((target, archive.getinfo(name)))
                             result.written.append(target)
                             continue
                         target = safe_vault_destination(dest, name)
@@ -747,7 +785,10 @@ class VaultSession:
                             archive, name, final_target, overwrite=overwrite
                         )
                         result.written.append(final_target)
+                        result.files.append(name)
                         result.total_bytes += entry.size
+                    for directory, info in reversed(new_dirs):
+                        _restore_time(directory, info)
             except (
                 zipfile.BadZipFile,
                 zlib.error,
@@ -1039,6 +1080,8 @@ class VaultSession:
                 dst.flush()
                 os.fsync(dst.fileno())
             self._verify_unchanged()
+            if os.path.getsize(tmp_path) > MAX_VAULT_BYTES:
+                raise VaultTooLargeError("Encrypted output exceeds the vault limit.")
             ATOMIC_REPLACE(tmp_path, str(self._path))
             tmp_path = ""
             return header
@@ -1271,9 +1314,7 @@ def _read_entries(zip_path: str) -> dict[str, VaultEntry]:
         # A file and a folder cannot share any ancestor path (for example a file
         # named "docs" blocks "docs/x.txt" from existing on disk).
         by_key = {vault_name_key(name): entry for name, entry in entries.items()}
-        for name, entry in entries.items():
-            if entry.is_dir:
-                continue
+        for name in entries:
             parent = vault_parent(name)
             while parent:
                 blocking = by_key.get(vault_name_key(parent))
@@ -1349,6 +1390,72 @@ def _stream_member(src, dst, expected: int) -> None:
         )
 
 
+def _zip_info(name: str, size: int, mtime: int | None) -> zipfile.ZipInfo:
+    # Supplying the size up front lets ZipFile reserve ZIP64 headers when needed.
+    info = zipfile.ZipInfo(name)
+    info.file_size = size
+    info.compress_type = zipfile.ZIP_DEFLATED
+    if mtime is not None and 0 <= mtime <= 0x7FFFFFFF:
+        # Standard extended timestamp field, UTC seconds, modification time only.
+        info.extra = struct.pack("<HHBI", 0x5455, 5, 1, mtime)
+    return info
+
+
+def _mtime(info: zipfile.ZipInfo) -> int | None:
+    offset = 0
+    while offset + 4 <= len(info.extra):
+        tag, size = struct.unpack_from("<HH", info.extra, offset)
+        offset += 4
+        if offset + size > len(info.extra):
+            break
+        if tag == 0x5455 and size >= 5 and info.extra[offset] & 1:
+            value = struct.unpack_from("<I", info.extra, offset + 1)[0]
+            return value if value <= 0x7FFFFFFF else None
+        offset += size
+    return None
+
+
+def _windows_mtime(path: Path, stamp: int) -> None:
+    """Set only last-write time, opening the link itself if a path is swapped."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE
+    dword = wintypes.DWORD
+    pointer = ctypes.c_void_p
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, dword, dword, pointer, dword, dword, handle]
+    create.restype = handle
+    kernel.SetFileTime.argtypes = [handle, pointer, pointer, ctypes.POINTER(wintypes.FILETIME)]
+    kernel.CloseHandle.argtypes = [handle]
+    # FILE_WRITE_ATTRIBUTES, share all, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    file = create(str(path), 0x100, 7, None, 3, 0x02000000 | 0x00200000, None)
+    if file == handle(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ticks = (stamp + 11644473600) * 10000000
+        value = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+        if not kernel.SetFileTime(file, None, None, ctypes.byref(value)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(file)
+
+
+def _restore_time(path: Path, info: zipfile.ZipInfo) -> None:
+    stamp = _mtime(info)
+    if stamp is None or _is_link(path):
+        return
+    try:
+        if os.name == "nt":
+            _windows_mtime(path, stamp)
+        else:
+            os.utime(path, ns=(path.lstat().st_atime_ns, stamp * 10**9), follow_symlinks=False)
+    except (OSError, NotImplementedError, OverflowError):
+        # Filesystems differ in timestamp range, resolution and link support.
+        pass
+
+
 def _copy_member(
     source_zip: zipfile.ZipFile,
     target_zip: zipfile.ZipFile,
@@ -1358,9 +1465,10 @@ def _copy_member(
     info = source_zip.getinfo(source_name)
     dest = target_name or source_name
     if info.is_dir() or dest.endswith("/"):
-        target_zip.writestr(dest if dest.endswith("/") else dest + "/", b"")
+        target_zip.writestr(_zip_info(folder_entry_name(dest.rstrip("/")), 0, _mtime(info)), b"")
         return
-    with source_zip.open(info, "r") as src, target_zip.open(dest, "w") as dst:
+    updated = _zip_info(dest, info.file_size, _mtime(info))
+    with source_zip.open(info, "r") as src, target_zip.open(updated, "w") as dst:
         _stream_member(src, dst, info.file_size)
 
 
@@ -1388,6 +1496,7 @@ def _extract_member(
                     os.fsync(dst.fileno())
                 except OSError:
                     pass
+            _restore_time(Path(tmp_path), info)
             os.replace(tmp_path, target)
             tmp_path = ""
         finally:
@@ -1404,6 +1513,7 @@ def _extract_member(
                     os.fsync(dst.fileno())
                 except OSError:
                     pass
+            _restore_time(target, info)
         except BaseException:
             if created:
                 _remove_quietly(target)
@@ -1426,6 +1536,17 @@ def _sha256_file(path: Path) -> bytes:
                 break
             digest.update(chunk)
     return digest.digest()
+
+
+def _is_link(path: Path) -> bool:
+    """Reject symlinks and Windows junctions, including on Python 3.10."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def _try_resolve(path: Path) -> Path | None:

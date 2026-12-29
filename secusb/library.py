@@ -14,11 +14,11 @@ import json
 import os
 import tempfile
 import threading
-import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 MAX_RECENT = 50
 MAX_FAVORITES = 500
 
@@ -35,6 +35,8 @@ def default_state_path() -> Path:
 
 _state_path = default_state_path()
 _lock = threading.RLock()
+_known_names: dict[str, dict[str, str]] = {}
+_recents: dict[str, list[str]] = {}
 _cache: dict[str, Any] | None = None
 
 
@@ -44,6 +46,8 @@ def configure(path: str | os.PathLike[str] | None = None) -> None:
     with _lock:
         _state_path = Path(path) if path is not None else default_state_path()
         _cache = None
+        _recents.clear()
+        _known_names.clear()
 
 
 def state_path() -> Path:
@@ -60,6 +64,11 @@ def _empty_state() -> dict[str, Any]:
     return {"version": STATE_VERSION, "vaults": {}, "settings": {}}
 
 
+def _favorite_id(key: str, name: str) -> str:
+    """Scope an entry fingerprint to its vault. Predictable names remain guessable."""
+    return hashlib.sha256(f"{key}\\0{name}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _sanitise(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return _empty_state()
@@ -70,22 +79,20 @@ def _sanitise(raw: Any) -> dict[str, Any]:
         for key, bucket in vaults.items():
             if not isinstance(key, str) or not isinstance(bucket, dict):
                 continue
-            favourites = [
-                item
-                for item in bucket.get("favorites", [])
-                if isinstance(item, str) and item
-            ]
-            recent = [
-                item
-                for item in bucket.get("recent", [])
-                if isinstance(item, dict)
-                and isinstance(item.get("path"), str)
-                and item["path"]
-            ]
-            clean["vaults"][key] = {
-                "favorites": favourites[:MAX_FAVORITES],
-                "recent": recent[:MAX_RECENT],
-            }
+            values = bucket.get("favorite_ids")
+            if isinstance(values, list):
+                ids = [
+                    item for item in values if isinstance(item, str) and len(item) == 64
+                    and all(c in "0123456789abcdef" for c in item)
+                ]
+            else:
+                legacy = bucket.get("favorites", [])
+                if not isinstance(legacy, list):
+                    continue
+                ids = [
+                    _favorite_id(key, name) for name in legacy if isinstance(name, str) and name
+                ]
+            clean["vaults"][key] = {"favorite_ids": ids[:MAX_FAVORITES]}
     if isinstance(settings, dict):
         clean["settings"] = {
             key: value
@@ -107,6 +114,26 @@ def load() -> dict[str, Any]:
         except (OSError, ValueError):
             _cache = _empty_state()
         return _cache
+
+
+def migrate_legacy_state() -> bool:
+    """After unlock, atomically replace recognized v1 preferences only."""
+    global _cache
+    with _lock:
+        if not _state_path.is_file() or _state_path.is_symlink():
+            return True
+        try:
+            with _state_path.open(encoding="utf-8") as handle:
+                raw = json.load(handle)
+            if not isinstance(raw, dict) or raw.get("version", 1) != 1:
+                return True
+            if not isinstance(raw.get("vaults"), dict):
+                return True
+            _cache = _sanitise(raw)
+            save()
+        except (OSError, ValueError):
+            return False
+        return True
 
 
 def save() -> None:
@@ -143,71 +170,88 @@ def _bucket(vault: str, create: bool) -> dict[str, Any]:
     key = vault_key(vault)
     bucket = state["vaults"].get(key)
     if bucket is None and create:
-        bucket = {"favorites": [], "recent": []}
+        bucket = {"favorite_ids": []}
         state["vaults"][key] = bucket
-    return bucket or {"favorites": [], "recent": []}
+    return bucket or {"favorite_ids": []}
 
 
-def get_favorites(vault: str) -> list[str]:
+def get_favorites(vault: str, candidates: Iterable[str] = ()) -> list[str]:
     with _lock:
-        return list(_bucket(vault, create=False)["favorites"])
+        key = vault_key(vault)
+        ids = _bucket(vault, create=False)["favorite_ids"]
+        if not ids:
+            return []
+        names = dict(_known_names.get(key, {}))
+        names.update((_favorite_id(key, name), name) for name in candidates)
+        return [names[item] for item in ids if item in names]
 
 
 def is_favorite(vault: str, vault_path: str) -> bool:
     with _lock:
-        return vault_path in _bucket(vault, create=False)["favorites"]
+        item = _favorite_id(vault_key(vault), vault_path)
+        return item in _bucket(vault, create=False)["favorite_ids"]
 
 
 def toggle_favorite(vault: str, vault_path: str) -> bool:
     """Add or remove a favourite and return True when it is now a favourite."""
     with _lock:
-        bucket = _bucket(vault, create=True)
-        favourites = bucket["favorites"]
-        if vault_path in favourites:
-            favourites.remove(vault_path)
-            favourite = False
+        key = vault_key(vault)
+        item = _favorite_id(key, vault_path)
+        ids = _bucket(vault, create=True)["favorite_ids"]
+        names = _known_names.setdefault(key, {})
+        if item in ids:
+            ids.remove(item)
+            names.pop(item, None)
+            favorite = False
         else:
-            favourites.insert(0, vault_path)
-            del favourites[MAX_FAVORITES:]
-            favourite = True
+            ids.insert(0, item)
+            names[item] = vault_path
+            if len(ids) > MAX_FAVORITES:
+                names.pop(ids.pop(), None)
+            favorite = True
         save()
-        return favourite
+        return favorite
 
 
 def clear_favorites(vault: str) -> None:
     with _lock:
-        bucket = _bucket(vault, create=True)
-        bucket["favorites"] = []
+        _bucket(vault, create=True)["favorite_ids"] = []
+        _known_names.pop(vault_key(vault), None)
         save()
+
+
+def end_session(vault: str) -> None:
+    with _lock:
+        _known_names.pop(vault_key(vault), None)
+        clear_recent(vault)
 
 
 def get_recent(vault: str) -> list[str]:
     with _lock:
-        entries = _bucket(vault, create=False)["recent"]
-        return [entry["path"] for entry in entries]
+        return list(_recents.get(vault_key(vault), []))
 
 
 def record_recent(vault: str, vault_path: str) -> None:
+    record_activity(vault, [vault_path])
+
+
+def record_activity(vault: str, paths: list[str]) -> None:
+    """Keep entry names in memory only, newest first."""
     with _lock:
-        bucket = _bucket(vault, create=True)
-        entries = [
-            entry for entry in bucket["recent"] if entry.get("path") != vault_path
-        ]
-        entries.insert(0, {"path": vault_path, "at": int(time.time())})
-        bucket["recent"] = entries[:MAX_RECENT]
-        save()
+        key = vault_key(vault)
+        names = paths[-MAX_RECENT:][::-1] + _recents.get(key, [])
+        _recents[key] = list(dict.fromkeys(names))[:MAX_RECENT]
 
 
 def clear_recent(vault: str) -> None:
     with _lock:
-        bucket = _bucket(vault, create=True)
-        bucket["recent"] = []
-        save()
+        _recents.pop(vault_key(vault), None)
 
 
 def forget_vault(vault: str) -> None:
     with _lock:
         state = load()
+        end_session(vault)
         state["vaults"].pop(vault_key(vault), None)
         save()
 

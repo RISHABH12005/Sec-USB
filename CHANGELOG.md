@@ -22,13 +22,11 @@ unchanged.
   file manager with breadcrumbs and Back/Forward navigation, search, category
   filter, sorting, multi-selection, and context menus.
 - **Favorites page:** add/remove favorite files, persisted between sessions.
-- **Recents page:** recently accessed files with last-accessed time, persisted
-  between sessions.
+- **Recents page:** displays saved history for the current vault and supports clearing it.
 - **Security center:** vault integrity verification, encryption status, backup
   status, and security recommendations.
-- **Settings page:** theme, auto-lock timeout, default extraction location,
-  default import behavior, confirm-before-deletion, and read-only toggle — all
-  persisted between sessions.
+- **Settings page:** dark theme, an auto-lock control, and a read-only toggle.
+  See [project status](docs/PROJECT_STATUS.md) for preferences that still need integration.
 - **About page:** version, encryption information, platform, and documentation
   links.
 - `secusb/categories.py`: extension-to-category mapping (UI only, never
@@ -39,7 +37,8 @@ unchanged.
 
 ### Changed
 
-- Python package and application renamed from SecureUSB to SecureVault.
+- The desktop application is named SecureVault. The Python module is `secusb`,
+  and the package and GUI entry point use `secureusb`.
 - `_read_entries` now accepts directory entries instead of rejecting them.
 - `list_entries()` includes folders; `list_files()` returns files only.
 - `VerifyResult` reports `file_count` (excluding folders) and `dir_count`.
@@ -66,7 +65,7 @@ normally, and legacy v1 vaults still upgrade on the next save.
 - Larger default scrypt work factor: `N=2^17, r=8, p=1` for new vaults.
 - Tests for locking, secure temp, verification/restore, passwords, audit,
   Unicode name keys, and read-only mode.
-- `SECURITY.md`, `THREAT_MODEL.md`, `CONTRIBUTING.md`, and this changelog.
+- `SECURITY.md`, `docs/THREAT_MODEL.md`, `CONTRIBUTING.md`, and this changelog.
 
 ### Changed
 

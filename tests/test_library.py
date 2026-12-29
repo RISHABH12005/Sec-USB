@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -83,3 +85,42 @@ def test_settings_persist_across_restart(tmp_path: Path) -> None:
     assert library.get_setting("extract_dir", "Last used folder") == "Desktop"
     assert library.get_setting("import_behavior", "Rename on collision") == "Ask on collision"
     assert library.get_setting("confirm_delete", True) is False
+
+
+def test_legacy_history_and_malformed_favorites_are_discarded(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    key = library.vault_key("old.smusb")
+    path.write_text(
+        '{"vaults":{"' + key + '":{"recent":[{"path":"old.smusb"}]},'
+        '"bad":{"favorites":null}}}'
+    )
+    library.configure(path)
+    assert library.get_recent("old.smusb") == []
+    library.set_setting("theme", "Dark")
+    assert "old.smusb" not in path.read_text()
+
+
+def test_upgrade_favorites_without_saving_names(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    vault = "sample.smusb"
+    key = library.vault_key(vault)
+    bucket = {"favorites": ["personal.pdf"], "recent": [{"path": vault}]}
+    state = {"version": 1, "vaults": {key: bucket}, "settings": {"confirm_delete": False}}
+    path.write_text(json.dumps(state))
+    library.configure(path)
+    before = path.read_bytes()
+    with patch("secusb.library.os.replace", side_effect=OSError):
+        assert not library.migrate_legacy_state()
+    assert path.read_bytes() == before
+    assert library.migrate_legacy_state()
+    library.toggle_favorite(vault, "second.bin")
+    library.end_session(vault)
+    library.configure(path)
+    assert library.get_recent(vault) == []
+    assert library.get_setting("confirm_delete") is False
+    assert library.get_favorites(vault, ["personal.pdf", "second.bin"]) == [
+        "second.bin", "personal.pdf",
+    ]
+    for text in (vault, "personal.pdf", "second.bin"):
+        assert text not in path.read_text()
+    assert json.loads(path.read_text())["version"] == 2

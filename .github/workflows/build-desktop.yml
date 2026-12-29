@@ -70,16 +70,44 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e . pyinstaller
-      - name: Build Windows executable
-        if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name SecureVault secusb_usb.py
-      - name: Build Windows Setup installer
+      - name: Build Windows executables
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/SecureUSB.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup failed ($LASTEXITCODE)." }
+          }
+          ./installer/build-windows.ps1 -InnoCompiler $compiler
+      - name: Test Windows install, launch, and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          function Invoke-CheckedProcess($path, $arguments) {
+            $process = Start-Process -FilePath $path -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode -ne 0) {
+              throw "$path exited with code $($process.ExitCode)."
+            }
+          }
+
+          Invoke-CheckedProcess './dist/SecureVault.exe' '--smoke-test'
+          $installDir = Join-Path $env:RUNNER_TEMP "SecureVault-$([guid]::NewGuid())"
+          Invoke-CheckedProcess './installer/output/SecureVault-Setup.exe' (
+            "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
+          )
+          $installedApp = Join-Path $installDir 'SecureVault.exe'
+          try {
+            Invoke-CheckedProcess $installedApp '--smoke-test'
+          }
+          finally {
+            $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter 'unins*.exe' -File |
+              Select-Object -First 1
+            if (-not $uninstaller) { throw "Windows uninstaller was not created." }
+            Invoke-CheckedProcess $uninstaller.FullName '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+            if (Test-Path -LiteralPath $installedApp) { throw "The executable remains after uninstall." }
+          }
       - name: Build macOS app bundle
         if: runner.os == 'macOS'
         run: |

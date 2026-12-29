@@ -2,14 +2,98 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import stat
+import zipfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from secusb import library
-from secusb.errors import DuplicateNameError, InvalidFilenameError, SecureUSBError
+from secusb.errors import (
+    DuplicateNameError,
+    InvalidFilenameError,
+    SecureUSBError,
+    VaultTooLargeError,
+)
 from secusb.filenames import vault_parent
 from secusb.vault import VaultSession
 from tests.support import PASSWORD, TEST_KDF, VaultTestBase
 
 
 class FolderTests(VaultTestBase):
+    def test_binary_unicode_and_empty_directories_survive_rewrite(self) -> None:
+        folder = "caf\u00e9/\u8cc7\u6599"
+        data = bytes(range(256)) * 5000
+        source = self.make_source("raw.bin", data, folder=folder)
+        self.make_source("zero", b"", folder=folder)
+        empty = self.src / folder / "empty"
+        empty.mkdir()
+        stamp = 1700000001
+        for path in (source, empty, source.parent):
+            os.utime(path, (stamp, stamp))
+        session = self.create_vault()
+        self.addCleanup(session.lock)
+        session.add_tree(self.src, folder="top")
+        session.rename_file("top", "renamed")
+        session.lock()
+        reopened = self.unlock()
+        self.addCleanup(reopened.lock)
+        reopened.extract(["renamed/"], self.dest)
+        result = self.dest / "renamed" / folder
+        self.assertTrue((result / "empty").is_dir())
+        self.assertEqual((result / "zero").read_bytes(), b"")
+        restored = (result / "raw.bin").read_bytes()
+        self.assertEqual(restored, data)
+        self.assertEqual(hashlib.sha256(restored).digest(), hashlib.sha256(data).digest())
+        for path in (result / "raw.bin", result / "empty", result):
+            self.assertEqual(int(path.stat().st_mtime), stamp)
+
+    def test_empty_selection_root_round_trip(self) -> None:
+        session = self.create_vault()
+        self.addCleanup(session.lock)
+        self.assertEqual(session.add_tree(self.src).folders_added, 1)
+        session.extract(["source/"], self.dest)
+        self.assertTrue((self.dest / "source").is_dir())
+
+    def test_zip64_reservation_on_import_and_rewrite(self) -> None:
+        source = self.make_source("binary", os.urandom(4096))
+        session = self.create_vault()
+        self.addCleanup(session.lock)
+        with patch.object(zipfile, "ZIP64_LIMIT", 1024):
+            session.add_files([source])
+            session.rename_file("binary", "copy")
+        session.lock()
+        reopened = self.unlock()
+        self.addCleanup(reopened.lock)
+        reopened.extract(["copy"], self.dest)
+        self.assertEqual((self.dest / "copy").read_bytes(), source.read_bytes())
+
+    def test_encrypted_size_limit_preserves_previous_vault(self) -> None:
+        source = self.make_source("binary", os.urandom(1024))
+        session = self.create_vault()
+        self.addCleanup(session.lock)
+        before = self.vault_path.read_bytes()
+        with patch("secusb.vault.MAX_VAULT_BYTES", 1024):
+            with self.assertRaises(VaultTooLargeError):
+                session.add_files([source])
+        self.assertEqual(self.vault_path.read_bytes(), before)
+        self.assertFalse(session.list_files())
+
+    def test_reparse_point_rejected_before_walk(self) -> None:
+        session = self.create_vault()
+        self.addCleanup(session.lock)
+        info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+        original = type(self.src).lstat
+
+        def lstat(path):
+            return info if path == self.src else original(path)
+
+        with patch.object(type(self.src), "lstat", lstat), patch("secusb.vault.os.walk") as walk:
+            with self.assertRaises(SecureUSBError):
+                session.add_tree(self.src)
+            walk.assert_not_called()
+
     def test_add_files_into_folder(self) -> None:
         source = self.make_source("song.mp3", b"audio")
         session = VaultSession.create(self.vault_path, PASSWORD, params=TEST_KDF)

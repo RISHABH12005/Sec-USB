@@ -53,7 +53,7 @@ temporary files, restore, or the player, include:
 1. The threat you are addressing and the expected behavior.
 2. Tests for the failure case, not just the happy path.
 3. An entry in `CHANGELOG.md` and, when relevant, `SECURITY.md` or
-   `THREAT_MODEL.md`.
+   `docs/THREAT_MODEL.md`.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 

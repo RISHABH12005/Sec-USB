@@ -16,7 +16,7 @@ Artifacts from a manual workflow run are temporary (14 days). A tagged build pub
 
 ## Run from source on Windows
 
-Install Python 3.10+ from python.org, then open PowerShell in the repository directory:
+Install Python 3.10+ with Tcl/Tk, then open PowerShell in the repository directory:
 
 ```powershell
 py -m venv .venv
@@ -24,6 +24,21 @@ py -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
 .\.venv\Scripts\python secusb_usb.py
 ```
+
+## Build both Windows executables
+
+Install Inno Setup 6 and use a 64-bit Windows Python environment with Tcl/Tk.
+From the repository directory, run:
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-build.txt
+.\installer\build-windows.ps1 -Python .\.venv\Scripts\python.exe
+```
+
+The build writes the portable app to `dist/SecureVault.exe` and the setup wizard
+to `installer/output/SecureVault-Setup.exe`. Setup defaults to the current user's
+Programs folder. GitHub Actions checks portable launch, installation, installed
+launch, and uninstall before uploading the files.
 
 ## Important device compatibility
 

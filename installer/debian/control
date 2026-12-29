@@ -1,0 +1,11 @@
+Package: securevault
+Version: @VERSION@
+Architecture: all
+Section: utils
+Priority: optional
+Maintainer: SecureVault Project <RISHABH12005@users.noreply.github.com>
+Depends: python3 (>= 3.10), python3-tk, python3-cryptography (>= 42)
+Recommends: xdg-utils
+Description: Desktop manager for encrypted SecureVault archives
+ Create, verify, back up and extract password-protected .smusb vaults
+ on local or mounted storage using the Tk desktop interface.

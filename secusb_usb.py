@@ -34,7 +34,7 @@ def main() -> int:
             return 1
         raise
 
-    run_app()
+    run_app(smoke_test=sys.argv[1:] == ["--smoke-test"])
     return 0
 
 
