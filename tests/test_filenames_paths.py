@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +15,7 @@ from secusb.filenames import (
     folder_entry_name,
     is_vault_under,
     normalize_vault_path,
+    safe_destination,
     safe_vault_destination,
     unique_vault_path,
     vault_basename,
@@ -110,3 +114,21 @@ def test_safe_vault_destination_rejects_symlink_escape(tmp_path: Path) -> None:
         pytest.skip("cannot create symlinks")
     with pytest.raises(InvalidFilenameError):
         safe_vault_destination(tmp_path, "link/evil.txt")
+
+def test_reparse_point_and_link_rejected_without_creation_privilege(tmp_path: Path) -> None:
+    # Model lstat for the leaf and nested component, while allowing real normal paths.
+    link = tmp_path / "redirect"
+    original = Path.lstat
+    for info in (
+        SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0),
+        SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT),
+    ):
+        def fake_lstat(path, *args, info=info, **kwargs):
+            if path == link:
+                return info
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "lstat", fake_lstat):
+            with pytest.raises(InvalidFilenameError):
+                safe_vault_destination(tmp_path, "redirect/data.txt")
+            with pytest.raises(InvalidFilenameError):
+                safe_destination(tmp_path, "redirect")

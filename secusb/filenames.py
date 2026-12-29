@@ -9,6 +9,7 @@ the chosen destination directory.
 from __future__ import annotations
 
 import os
+import stat
 import unicodedata
 from pathlib import Path
 
@@ -153,17 +154,33 @@ def numbered_destination(path: Path) -> Path:
     while counter <= 99999:
         suffix = f" ({counter})"
         candidate = path.with_name(_fit_length(stem, suffix + ext) + suffix + ext)
-        if not candidate.exists():
+        if not candidate.exists() and not candidate.is_symlink():
             return candidate
         counter += 1
     raise InvalidFilenameError("Could not find a free filename in the destination.")
+
+
+def _reject_destination_link(path: Path) -> None:
+    """Never redirect writes through an existing symlink or reparse point."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise InvalidFilenameError("Could not safely inspect the destination path.") from exc
+    if stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise InvalidFilenameError("Refusing to write through a symbolic link or reparse point.")
 
 
 def safe_destination(directory: str | os.PathLike[str], name: str) -> Path:
     """Resolve ``name`` inside ``directory`` and refuse any escape."""
     validate_filename(name)
     directory_path = Path(directory).resolve()
-    target = (directory_path / name).resolve()
+    candidate = directory_path / name
+    _reject_destination_link(candidate)
+    target = candidate.resolve()
     if target.parent != directory_path:
         raise InvalidFilenameError(
             f"Refusing to write {name!r} outside the chosen destination folder."
@@ -290,7 +307,8 @@ def safe_vault_destination(
     """Resolve a vault path inside ``directory`` and refuse any escape.
 
     Parent folders are not created here; callers do that after validation.
-    Symbolic links are never followed to a location outside the destination.
+    Existing symbolic links and Windows reparse points below the selected root
+    are rejected even when they point to another location within that root.
     """
     root = Path(directory).resolve()
     if not root.is_dir():
@@ -298,6 +316,7 @@ def safe_vault_destination(
     target = root
     for segment in normalize_vault_path(vault_path).split("/"):
         target = target / segment
+        _reject_destination_link(target)
     resolved = target.resolve()
     if resolved != root and not resolved.is_relative_to(root):
         raise InvalidFilenameError(
