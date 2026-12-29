@@ -37,15 +37,24 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+          python -m pip install ".[dev]"
       - name: Lint
         run: python -m ruff check secusb tests secusb_usb.py
       - name: Run test suite (Linux graphical display)
         if: runner.os == 'Linux'
         run: xvfb-run -a python -m pytest -q -rs
-      - name: Run test suite (Windows and macOS)
-        if: runner.os != 'Linux'
+      - name: Run test suite (Windows)
+        if: runner.os == 'Windows'
         run: python -m pytest -q -rs
+      - name: Probe native macOS Tk event loop
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          python -u -c "import faulthandler; faulthandler.dump_traceback_later(30); import tkinter as tk; print('creating Tk', flush=True); root=tk.Tk(); print('Tk ready', flush=True); root.withdraw(); root.update_idletasks(); print('Tk events ready', flush=True); root.destroy(); print('Tk closed', flush=True)"
+      - name: Run test suite (macOS, bounded diagnostic)
+        if: runner.os == 'macOS'
+        timeout-minutes: 8
+        run: python -m pytest -vv -rs -o faulthandler_timeout=45
 
   dependency-audit:
     runs-on: ubuntu-24.04
@@ -64,7 +73,6 @@ jobs:
 
   package:
     name: Package for ${{ matrix.os }}
-    if: github.event_name != 'pull_request'
     needs: [test, dependency-audit]
     permissions:
       contents: read
@@ -76,29 +84,48 @@ jobs:
         include:
           - os: windows-latest
             artifact: Sec-USB-Windows
+            python: "3.13.15"
           - os: macos-15-intel
             artifact: Sec-USB-macOS-Intel
+            python: "3.12"
           - os: macos-15
             artifact: Sec-USB-macOS-AppleSilicon
+            python: "3.12"
           - os: ubuntu-24.04
             artifact: Sec-USB-Linux
+            python: "3.12"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.txt
+            installer/requirements-windows.txt
       - name: Install Linux Tk build dependency
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-tk xvfb xauth
       - name: Install build dependencies
+        if: runner.os != 'Windows'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . pyinstaller
+          python -m pip install . pyinstaller
+          python -m pip check
+      - name: Install and test pinned Windows build snapshot
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r installer/requirements-windows.txt
+          python -m pip install --no-build-isolation --no-deps .
+          python -m pip install -c installer/requirements-windows.txt pytest
+          python -m pip check
+          python -m pytest -q -rs
       - name: Build Windows executables
         if: runner.os == 'Windows'
         shell: pwsh
@@ -183,10 +210,32 @@ jobs:
           path: release-files/*
           if-no-files-found: error
           retention-days: 14
+  verify-artifacts:
+    name: Verify all build artifacts
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: Sec-USB-*
+          path: release-files
+          merge-multiple: true
+      - name: Verify every package hash
+        run: |
+          cd release-files
+          test -f SHA256SUMS-Windows.txt
+          test -f SHA256SUMS-Linux.txt
+          test -f SHA256SUMS-macOS-arm64.txt
+          test -f SHA256SUMS-macOS-x86_64.txt
+          for manifest in SHA256SUMS-*.txt; do sha256sum -c "$manifest"; done
+
   release-draft:
     name: Prepare verified release draft
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: verify-artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
