@@ -84,35 +84,55 @@ class TempMediaManagerTests(VaultTestBase):
         startfile.assert_not_called()
 
     def test_cleanup_is_best_effort_while_file_is_open(self) -> None:
-        if os.name != "nt":
-            self.skipTest("Windows-specific file locking behaviour")
         session = self.create_vault({"song.mp3": b"music"})
         manager = self._manager()
         path = manager.materialize(session, "song.mp3")
 
-        handle = open(path, "rb")
-        try:
+        with path.open("rb") as handle:
             report = manager.cleanup()
-            self.assertFalse(report.complete)
-            self.assertEqual(len(report.failed), 1)
-            self.assertTrue(path.exists())
-            self.assertIn(path, manager.pending)
-        finally:
-            handle.close()
+            if os.name == "nt":
+                # Windows disallows unlinking this open file; retry on close.
+                self.assertFalse(report.complete)
+                self.assertEqual(report.failed, [path])
+                self.assertTrue(path.exists())
+                self.assertIn(path, manager.pending)
+            else:
+                # POSIX unlinks the directory entry, not a live open handle.
+                self.assertTrue(report.complete)
+                self.assertEqual(report.removed, 1)
+                self.assertFalse(path.exists())
+                self.assertEqual(manager.pending, [])
+                self.assertEqual(handle.read(), b"music")
 
         report = manager.cleanup()
         self.assertTrue(report.complete)
         self.assertFalse(path.exists())
         self.assertEqual(manager.pending, [])
 
-    @unittest.skipUnless(os.name == "nt", "Windows default-file association")
-    def test_open_default_uses_windows_association(self) -> None:
-        with mock.patch(
-            "secusb.player.os.startfile", create=True
-        ) as startfile:
-            open_default(self.tmp / "song.mp3")
-        startfile.assert_called_once()
-        self.assertTrue(str(startfile.call_args.args[0]).endswith("song.mp3"))
+    def test_cleanup_retries_after_unlink_error(self) -> None:
+        session = self.create_vault({"song.mp3": b"music"})
+        manager = self._manager()
+        path = manager.materialize(session, "song.mp3")
+        with mock.patch.object(type(path), "unlink", side_effect=PermissionError("in use")):
+            report = manager.cleanup()
+        self.assertFalse(report.complete)
+        self.assertEqual(report.failed, [path])
+        self.assertEqual(manager.pending, [path])
+        self.assertTrue(path.exists())
+        self.assertTrue(manager.cleanup().complete)
+        self.assertFalse(path.exists())
+        self.assertEqual(manager.pending, [])
+
+    def test_open_default_obeys_platform_contract(self) -> None:
+        song = self.tmp / "song.mp3"
+        with mock.patch("secusb.player.os.startfile", create=True) as startfile:
+            if os.name == "nt":
+                open_default(song)
+                startfile.assert_called_once_with(str(song))
+            else:
+                with self.assertRaisesRegex(MediaError, "Windows only"):
+                    open_default(song)
+                startfile.assert_not_called()
 
     def test_open_with_rejects_missing_player(self) -> None:
         with self.assertRaises(MediaError):

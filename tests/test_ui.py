@@ -88,8 +88,27 @@ class UiSmokeTests(unittest.TestCase):
         vault_page._category_var.set("Audio")
         vault_page._refresh()
         [item] = vault_page.tree.get_children()
-        vault_page.tree.selection_set(item)
-        self.root.update()
+        # Wait for the real selection event without draining the whole native
+        # event queue: update() can hang on withdrawn Aqua Tk windows.
+        selection_seen = False
+
+        def on_selection(_event):
+            nonlocal selection_seen
+            if vault_page.tree.selection() == (item,):
+                selection_seen = True
+                self.root.quit()
+
+        binding = vault_page.tree.bind("<<TreeviewSelect>>", on_selection, add="+")
+        watchdog = self.root.after(1000, self.root.quit)
+        try:
+            vault_page.tree.selection_set(item)
+            self.root.mainloop()
+        finally:
+            self.root.after_cancel(watchdog)
+            vault_page.tree.unbind("<<TreeviewSelect>>", binding)
+        self.assertTrue(selection_seen, "Treeview selection event was not dispatched")
+        self.assertEqual(vault_page._selection_var.get(), "Selected: song.mp3")
+        self.assertEqual(str(vault_page.btn_rename.cget("state")), "normal")
         session.set_read_only(True)
         self.app._sync_ui()
         self.assertEqual(self.app._session_state.get(), "READ ONLY")
