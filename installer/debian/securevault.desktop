@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=SecureVault
+Name=Sec-USB
 Comment=Manage password-protected vaults
-Exec=securevault
-Icon=dialog-password
+Exec=sec-usb
+Icon=sec-usb
 Terminal=false
 Categories=Utility;Security;

@@ -11,11 +11,14 @@ if (-not $PortableOnly -and -not (Test-Path -LiteralPath $InnoCompiler -PathType
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    $icon = (Resolve-Path -LiteralPath "secusb/sec-usb.ico").Path
+    $mark = (Resolve-Path -LiteralPath "secusb/sec-usb.png").Path
     & $Python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed `
-        --specpath build --name SecureVault secusb_usb.py
+        --specpath build --name Sec-USB --icon $icon `
+        --add-data "${mark}:secusb" secusb_usb.py
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller exited with code $LASTEXITCODE." }
 
-    $portable = Get-Item -LiteralPath 'dist/SecureVault.exe'
+    $portable = Get-Item -LiteralPath 'dist/Sec-USB.exe'
     $smoke = Start-Process -FilePath $portable.FullName -ArgumentList '--smoke-test' `
         -WindowStyle Hidden -PassThru
     if (-not $smoke.WaitForExit(60000) -or $smoke.ExitCode -ne 0) {
@@ -24,10 +27,10 @@ try {
     Get-FileHash -LiteralPath $portable.FullName
     if ($PortableOnly) { return }
 
-    & $InnoCompiler (Join-Path $PSScriptRoot 'SecureVault.iss')
+    & $InnoCompiler (Join-Path $PSScriptRoot 'Sec-USB.iss')
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup exited with code $LASTEXITCODE." }
 
-    Get-FileHash -LiteralPath 'installer/output/SecureVault-Setup.exe'
+    Get-FileHash -LiteralPath 'installer/output/Sec-USB-Setup.exe'
 }
 finally {
     Pop-Location

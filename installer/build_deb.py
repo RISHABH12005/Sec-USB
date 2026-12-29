@@ -22,7 +22,7 @@ def build() -> None:
     if not match:
         raise ValueError("Expected a three-part SecureVault version")
     version = match[1] + "-1"
-    output = ROOT / "dist" / f"securevault_{version}_all.deb"
+    output = ROOT / "dist" / f"sec-usb_{version}_all.deb"
     output.parent.mkdir(exist_ok=True)
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "1704067200"))
     with tempfile.TemporaryDirectory(prefix="securevault-deb-", dir=output.parent) as tmp:
@@ -40,9 +40,12 @@ def build() -> None:
         for module in MODULES:
             entry = f"secusb/{module}.py"
             put("usr/share/securevault/" + entry, (ROOT / entry).read_bytes())
+        put("usr/share/securevault/secusb/sec-usb.png", (ROOT / "secusb/sec-usb.png").read_bytes())
+        put("usr/share/pixmaps/sec-usb.png", (ROOT / "secusb/sec-usb.png").read_bytes())
         put("usr/share/securevault/secusb_usb.py", (ROOT / "secusb_usb.py").read_bytes())
         put("usr/share/doc/securevault/copyright", (ROOT / "LICENSE").read_bytes())
         put("usr/bin/securevault", template("securevault"), 0o755)
+        put("usr/bin/sec-usb", template("securevault"), 0o755)
         put("usr/share/applications/securevault.desktop", template("securevault.desktop"))
         put("DEBIAN/control", template("control").replace(b"@VERSION@", version.encode()))
         for path in [stage, *stage.rglob("*")]:

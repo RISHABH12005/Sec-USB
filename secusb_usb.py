@@ -1,4 +1,4 @@
-"""SecureVault launcher.
+"""Sec-USB launcher.
 
 Run with ``py secusb_usb.py`` (or ``py -m secusb``).
 """
@@ -15,7 +15,7 @@ def main() -> int:
         missing = exc.name or ""
         if missing.startswith("cryptography"):
             print(
-                "SecureVault needs the 'cryptography' package.\n\n"
+                "Sec-USB needs the 'cryptography' package.\n\n"
                 "Install dependencies with:\n"
                 "  py -m pip install -r requirements.txt\n\n"
                 "Or use a virtual environment:\n"

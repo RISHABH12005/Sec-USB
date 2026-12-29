@@ -1,4 +1,4 @@
-"""Dark Tkinter interface for SecureVault.
+"""Dark Tkinter interface for Sec-USB.
 
 A single-window desktop application with a navigation sidebar and stacked
 content pages.  Every vault operation calls the real backend in
@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import platform
 import queue
 import threading
 import time
@@ -67,7 +68,7 @@ from .vault import (
     verify_vault_file,
 )
 
-APP_TITLE = "SecureVault"
+APP_TITLE = "Sec-USB"
 AUTOLOCK = {"Never": 0, "5 minutes": 5, "15 minutes": 15, "30 minutes": 30, "1 hour": 60}
 
 
@@ -77,15 +78,15 @@ def _autolock_choice() -> str:
 
 # ------------------------------------------------------------------ design tokens
 
-BG = "#111418"
-SURFACE = "#191e24"
-SURFACE_ALT = "#232a32"
-BORDER = "#343d47"
-FG = "#f0f3f6"
-MUTED = "#aab5c1"
-ACCENT = "#a8dfca"
-ACCENT_STRONG = "#c9f3e3"
-ACCENT_TEXT = "#10271e"
+BG = "#101722"
+SURFACE = "#172231"
+SURFACE_ALT = "#223147"
+BORDER = "#304258"
+FG = "#f3f7fb"
+MUTED = "#b5c3d4"
+ACCENT = "#5ee1cf"
+ACCENT_STRONG = "#98f2e4"
+ACCENT_TEXT = "#102035"
 SUCCESS = "#57d7a5"
 SUCCESS_BG = "#16342a"
 DANGER = "#ff8282"
@@ -574,7 +575,7 @@ class SafetyDialog(tk.Toplevel):
         tk.Label(
             frame,
             text=(
-                "SecureVault protects only the files stored inside its encrypted "
+                "Sec-USB protects only the files stored inside its encrypted "
                 "vault file. Read this before relying on it."
             ),
             bg=BG,
@@ -584,56 +585,24 @@ class SafetyDialog(tk.Toplevel):
             font=(FONT, 9),
         ).pack(anchor="w", pady=(6, 12))
 
-        text_frame = tk.Frame(frame, bg=SURFACE)
-        text_frame.pack(fill="both", expand=True)
-        text_frame.columnconfigure(0, weight=1)
-        text_frame.rowconfigure(0, weight=1)
-        text = tk.Text(
-            text_frame,
-            bg=SURFACE,
-            fg=FG,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            wrap="word",
-            width=70,
-            height=18,
-            padx=14,
-            pady=14,
-            font=(FONT, 9),
-            cursor="arrow",
+
+        topics = (
+            ("Keep a backup",
+             "A deleted vault or formatted USB drive cannot be recovered by the app."),
+            ("Remember your password", "There is no password reset or recovery key."),
+            ("Exported files", "Extracted files are readable outside the encrypted vault."),
+            ("Opening media",
+             "Temporary decrypted copies may remain in use until a player closes."),
+            ("USB behavior",
+             "The app does not auto-run, and cannot stop a device from erasing a drive."),
         )
-        text.grid(row=0, column=0, sticky="nsew")
-        safety_scroll = ttk.Scrollbar(
-            text_frame, orient="vertical", command=text.yview
-        )
-        safety_scroll.grid(row=0, column=1, sticky="ns")
-        text.configure(yscrollcommand=safety_scroll.set)
-        text.insert(
-            "1.0",
-            "\n\n".join(
-                [
-                    "Formatting cannot be prevented. Nothing stored on the USB drive "
-                    "can stop Windows, another computer, a phone, or a formatting tool "
-                    "from erasing or reformatting the drive. Keep a separate backup.",
-                    "Autorun is not reliable. This app does not rely on autorun and "
-                    "will not start by itself on Windows, Android, iPhone, smart TVs, "
-                    "or car stereos. Windows also blocks autorun from removable drives "
-                    "by default.",
-                    "External players need a decrypted copy. When you play a song, "
-                    "the app writes a temporary decrypted file to the temp folder so "
-                    "the player can read it. The app tries to delete it on lock, on "
-                    "exit, or with 'Clean temp files', but Windows may keep it in use "
-                    "while the player is open. Close the player and retry if deletion "
-                    "fails.",
-                    "Losing the password means losing the vault. The password is never "
-                    "stored and cannot be recovered.",
-                    "Extracted copies are not encrypted. Anyone with access to the "
-                    "destination folder can read them.",
-                ]
-            ),
-        )
-        text.configure(state="disabled")
+        for title, detail in topics:
+            row = tk.Frame(frame, bg=SURFACE, padx=14, pady=9)
+            row.pack(fill="x", pady=(0, 4))
+            tk.Label(row, text=title, bg=SURFACE, fg=FG,
+                     font=(FONT, 10, "bold"), anchor="w").pack(fill="x")
+            tk.Label(row, text=detail, bg=SURFACE, fg=MUTED, wraplength=510,
+                     font=(FONT, 9), anchor="w", justify="left").pack(fill="x", pady=(3, 0))
 
         buttons = tk.Frame(frame, bg=BG)
         buttons.pack(fill="x", pady=(14, 0))
@@ -714,215 +683,77 @@ class Page(tk.Frame):
         """Called when the page becomes visible."""
 
 
+
 class DashboardPage(Page):
-    """Vault overview with real statistics and quick actions."""
+    """A focused entry point: one place to create or open an encrypted vault."""
 
     def __init__(self, parent: tk.Misc, app: SecusbApp) -> None:
         super().__init__(parent, app)
-        self._build()
-
-    def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-
-        header = tk.Frame(self, bg=BG)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 16))
-        tk.Label(
-            header,
-            text="Overview",
-            bg=BG,
-            fg=FG,
-            font=(FONT, 24, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            header,
-            textvariable=self.app._vault_var,
-            bg=BG,
-            fg=MUTED,
-            font=(FONT, 9),
-        ).pack(side="right")
-
-        self._welcome, welcome = _card(self)
-        self._welcome.grid(row=1, column=0, sticky="ew", pady=(0, 16))
-        tk.Label(
-            welcome, text="Choose a vault to get started", bg=SURFACE, fg=FG,
-            font=(FONT, 18, "bold"), anchor="w",
-        ).pack(fill="x", pady=(6, 4))
-        tk.Label(
-            welcome,
-            text="Open an existing .smusb file or create a vault on this PC or a USB drive.",
-            bg=SURFACE, fg=MUTED, font=(FONT, 10), anchor="w", justify="left", wraplength=500,
-        ).pack(fill="x", pady=(0, 16))
-        choices = tk.Frame(welcome, bg=SURFACE)
-        choices.pack(anchor="w", pady=(0, 6))
-        ttk.Button(
-            choices, text="Open vault", style="Accent.TButton", command=self.app.open_vault,
-        ).pack(side="left")
-        ttk.Button(choices, text="Create vault", command=self.app.create_vault).pack(
-            side="left", padx=(8, 0),
-        )
-
-        ttk.Button(
-            choices, text="Choose drive or folder", command=self.app.choose_location,
-        ).pack(side="left", padx=(8, 0))
-        self._location = tk.Label(
-            welcome, textvariable=self.app._location_var, bg=SURFACE, fg=MUTED,
-            anchor="w", justify="left", wraplength=520,
-        )
-        self._location.pack(fill="x", pady=(4, 6))
-
-        stats = self._stats = tk.Frame(self, bg=BG)
-        stats.grid(row=1, column=0, sticky="ew", pady=(0, 16))
-        for index in range(4):
-            stats.columnconfigure(index, weight=1)
-
-        self._stat_files = self._stat_card(stats, "Files", "0")
-        self._stat_folders = self._stat_card(stats, "Folders", "0")
-        self._stat_size = self._stat_card(stats, "Size", "0 B")
-        self._stat_status = self._stat_card(stats, "Status", "Locked")
-
-        actions = self._actions = tk.Frame(self, bg=BG)
-        actions.grid(row=2, column=0, sticky="ew", pady=(0, 16))
-        tk.Label(
-            actions,
-            text="Quick actions",
-            bg=BG,
-            fg=MUTED,
-            font=(FONT, 9, "bold"),
-        ).pack(anchor="w", pady=(0, 8))
-        action_row = tk.Frame(actions, bg=BG)
-        action_row.pack(fill="x")
-        self._quick_add = ttk.Button(
-            action_row, text="Import files", command=self.app.add_files
-        )
-        self._quick_add.pack(side="left")
-        self._quick_folder = ttk.Button(
-            action_row,
-            text="Import folder",
-            command=self.app.import_folder,
-        )
-        self._quick_folder.pack(side="left", padx=(8, 0))
-        self._quick_create = ttk.Button(
-            action_row,
-            text="New folder",
-            command=self.app.new_folder,
-        )
-        self._quick_create.pack(side="left", padx=(8, 0))
-        self._quick_verify = ttk.Button(
-            action_row,
-            text="Verify vault",
-            command=self.app.verify_open_vault,
-        )
-        self._quick_verify.pack(side="left", padx=(8, 0))
-        ttk.Button(action_row, text="Browse files", command=self.app._nav_vault).pack(
-            side="left", padx=(8, 0),
-        )
-
-        recents = tk.Frame(
-            self, bg=SURFACE,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        recents.grid(row=3, column=0, sticky="nsew")
         self.rowconfigure(3, weight=1)
-        recents.columnconfigure(0, weight=1)
-        recents.rowconfigure(1, weight=1)
-        tk.Label(
-            recents,
-            text="Vault activity",
-            bg=SURFACE,
-            fg=FG,
-            font=(FONT, 11, "bold"),
-            anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
-        self._recent_list = tk.Frame(recents, bg=SURFACE)
-        self._recent_list.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
-        self._recent_list.columnconfigure(0, weight=1)
-        self._recent_empty = tk.Label(
-            self._recent_list,
-            text="Open a vault to view its activity.",
-            bg=SURFACE,
-            fg=MUTED,
-            font=(FONT, 9),
-            anchor="w",
-        )
 
-    def _stat_card(self, parent: tk.Misc, label: str, value: str) -> tk.Label:
-        card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        card.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        tk.Label(
-            card, text=label, bg=SURFACE, fg=MUTED, font=(FONT, 8, "bold")
-        ).pack(anchor="w", padx=14, pady=(12, 2))
-        value_label = tk.Label(
-            card, text=value, bg=SURFACE, fg=ACCENT_STRONG, font=(FONT, 15, "bold")
+        tk.Label(self, text="Your encrypted storage", font=(FONT, 22, "bold"),
+                 bg=BG, fg=FG, anchor="w").grid(row=0, column=0, sticky="ew")
+        tk.Label(self, text="Protect files on a USB drive or on this computer.",
+                 bg=BG, fg=MUTED, font=(FONT, 11), anchor="w").grid(
+            row=1, column=0, sticky="ew", pady=(5, 16),
         )
-        value_label.pack(anchor="w", padx=14, pady=(0, 12))
-        return value_label
+        panel, inner = _card(self)
+        panel.grid(row=2, column=0, sticky="ew")
+        inner.columnconfigure(0, weight=1, uniform="vault-option")
+        inner.columnconfigure(1, weight=1, uniform="vault-option")
+
+        for col, title, detail, action, style, attr in (
+            (0, "Create a new vault", "Encrypt files in a new password-protected container.",
+             app.create_vault, "Accent.TButton", "_header_create"),
+            (1, "Open an existing vault", "Unlock a .smusb file you already have.",
+             app.open_vault, "TButton", "_header_open"),
+        ):
+            card = tk.Frame(inner, bg=SURFACE_ALT, padx=14, pady=14)
+            card.grid(row=2, column=col, sticky="nsew", padx=(0, 6) if col == 0 else (6, 0))
+            tk.Label(card, text=title, bg=SURFACE_ALT, fg=FG, anchor="w",
+                     font=(FONT, 12, "bold")).pack(fill="x")
+            desc = tk.Label(card, text=detail, bg=SURFACE_ALT, fg=MUTED,
+                            anchor="w", justify="left", wraplength=230,
+                            font=(FONT, 10))
+            desc.pack(fill="both", expand=True, pady=(6, 12))
+            card.bind("<Configure>", lambda e, label=desc: label.configure(
+                wraplength=max(150, e.width - 28)))
+            btn = ttk.Button(card, text="Create vault" if col == 0 else "Open vault",
+                             style=style, command=action)
+            btn.pack(side="bottom", fill="x")
+            setattr(app, attr, btn)
+
+        location = tk.Frame(inner, bg=SURFACE)
+        location.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(16, 4))
+        location.columnconfigure(0, weight=1)
+        tk.Label(location, text="Storage location", bg=SURFACE, fg=FG,
+                 font=(FONT, 10, "bold"), anchor="w").grid(row=0, column=0, sticky="w")
+        self._location = tk.Label(location, textvariable=app._location_var,
+                                  bg=SURFACE, fg=MUTED, anchor="w", justify="left",
+                                  wraplength=350, font=(FONT, 9))
+        self._location.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self._location.bind("<Configure>", lambda e: self._location.configure(
+            wraplength=max(160, e.width)))
+        self._change_location = ttk.Button(location, text="Choose drive or folder",
+                                            command=app.choose_location)
+        self._change_location.grid(row=0, column=1, rowspan=2, padx=(12, 0))
+
+        note = tk.Frame(self, bg=BG, pady=15)
+        note.grid(row=3, column=0, sticky="new")
+        tk.Label(note, text="Keep control of your data.", bg=BG, fg=FG,
+                 font=(FONT, 11, "bold"), anchor="w").pack(fill="x")
+        detail = tk.Label(note, bg=BG, fg=MUTED, font=(FONT, 10), wraplength=550,
+                          text="Only the vault is encrypted. Keep a separate backup and "
+                               "remember your password; it cannot be recovered.",
+                          anchor="w", justify="left")
+        detail.pack(fill="x", pady=(5, 0))
+        note.bind("<Configure>", lambda e: detail.configure(wraplength=max(220, e.width)))
 
     def on_show(self) -> None:
         self.app._sync_ui()
-        self._refresh_stats()
-        self._refresh_recents()
-
-    def _refresh_stats(self) -> None:
-        session = self.app.session
-        if session is None or not session.unlocked:
-            self._stats.grid_remove()
-            self._actions.grid_remove()
-            self._welcome.grid()
-            self._stat_files.configure(text="—")
-            self._stat_folders.configure(text="—")
-            self._stat_size.configure(text="—")
-            self._stat_status.configure(text="Locked")
-            return
-        self._welcome.grid_remove()
-        self._stats.grid()
-        self._actions.grid()
-        edit_state = "disabled" if session.read_only else "normal"
-        for button in (self._quick_add, self._quick_folder, self._quick_create):
-            button.configure(state=edit_state)
-        entries = session.list_entries()
-        files = [e for e in entries if not e.is_dir]
-        folders = [e for e in entries if e.is_dir]
-        total = sum(e.size for e in files)
-        self._stat_files.configure(text=str(len(files)))
-        self._stat_folders.configure(text=str(len(folders)))
-        self._stat_size.configure(text=_fmt_size(total))
-        self._stat_status.configure(text="Read only" if session.read_only else "Unlocked")
-
-    def _refresh_recents(self) -> None:
-        for child in self._recent_list.winfo_children():
-            if child is self._recent_empty:
-                continue
-            child.destroy()
-        session = self.app.session
-        if session is None or not session.unlocked:
-            self._recent_empty.configure(text="Open a vault to view its activity.")
-            self._recent_empty.pack(anchor="w", padx=16, pady=16)
-            return
-        vault = str(session.path)
-        recent_paths = library.get_recent(vault)
-        if not recent_paths:
-            self._recent_empty.configure(text="No activity recorded for this vault.")
-            self._recent_empty.pack(anchor="w", padx=16, pady=16)
-            return
-        try:
-            self._recent_empty.pack_forget()
-        except tk.TclError:
-            pass
-        for path in recent_paths[:8]:
-            name = path.replace("\\", "/").rpartition("/")[2]
-            row = tk.Frame(self._recent_list, bg=SURFACE_ALT)
-            row.pack(fill="x", pady=2)
-            row.columnconfigure(1, weight=1)
-            tk.Label(
-                row, text=name, bg=SURFACE_ALT, fg=FG,
-                font=(FONT, 9), anchor="w",
-            ).grid(row=0, column=0, sticky="w", padx=8, pady=4)
-            tk.Label(
-                row, text=path, bg=SURFACE_ALT, fg=MUTED,
-                font=(FONT, 8), anchor="w",
-            ).grid(row=0, column=1, sticky="ew", padx=8, pady=4)
-
+        self._change_location.configure(
+            state="normal" if self.app.session is None and not self.app._busy else "disabled")
 
 class VaultPage(Page):
     """Full file manager: listing, navigation, search, filters, actions."""
@@ -942,7 +773,7 @@ class VaultPage(Page):
         top = tk.Frame(self, bg=BG)
         top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         top.columnconfigure(1, weight=1)
-        tk.Label(top, text="Vault files", bg=BG, fg=FG, font=(FONT, 22, "bold")).grid(
+        tk.Label(top, text="Files", bg=BG, fg=FG, font=(FONT, 22, "bold")).grid(
             row=0, column=0, sticky="w", pady=(0, 8),
         )
         self._vault_pill = tk.Label(
@@ -955,11 +786,10 @@ class VaultPage(Page):
             font=(FONT, 8, "bold"),
             relief="flat",
         )
-        self._vault_pill.grid(row=1, column=0, sticky="w")
         self._vault_pill.configure(width=20, anchor="w")
 
         nav = tk.Frame(top, bg=BG)
-        nav.grid(row=1, column=2, sticky="e")
+        nav.grid(row=0, column=2, sticky="e")
         self._btn_back = ttk.Button(
             nav, text="Back", command=self.app.nav_back, width=8
         )
@@ -1020,7 +850,7 @@ class VaultPage(Page):
         )
         self.btn_delete.pack(side="left", padx=(8, 0))
         self.btn_extract = ttk.Button(
-            toolbar, text="Extract", command=self.app.extract_selected
+            toolbar, text="Export", command=self.app.extract_selected
         )
         self.btn_extract.pack(side="left", padx=(8, 0))
         for button in toolbar.winfo_children():
@@ -1096,11 +926,6 @@ class VaultPage(Page):
         self.tree.tag_configure("folder", foreground=ACCENT_STRONG)
         self.tree.tag_configure("audio", foreground=ACCENT_STRONG)
         self.tree.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(
-            tree_frame, orient="vertical", command=self.tree.yview
-        )
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<Return>", self._on_double_click)
@@ -1123,17 +948,13 @@ class VaultPage(Page):
             label="Open", command=self._ctx_open
         )
         self._context_menu.add_command(
-            label="Extract", command=self._ctx_extract
+            label="Export", command=self._ctx_extract
         )
         self._context_menu.add_command(
             label="Rename", command=self._ctx_rename
         )
         self._context_menu.add_command(
             label="Delete", command=self._ctx_delete
-        )
-        self._context_menu.add_separator()
-        self._context_menu.add_command(
-            label="Favorite", command=self._ctx_favorite
         )
         self._context_menu.add_separator()
         self._context_menu.add_command(
@@ -1240,7 +1061,8 @@ class VaultPage(Page):
             self._empty_files.place_forget()
         else:
             self._empty_files.configure(
-                text="No matching items." if entries else "This folder is empty.",
+                text=("No matching items." if entries else
+                      "This folder is empty. Import files to get started."),
             )
             self._empty_files.place(relx=0.5, rely=0.5, anchor="center")
         reverse = False
@@ -1352,12 +1174,10 @@ class VaultPage(Page):
             return
         self._context_target = name
         is_dir = entry.is_dir
-        fav = library.is_favorite(str(session.path), name)
         self._context_menu.entryconfig(0, state="normal" if is_dir else "disabled")
         editable = not session.read_only and not self.app._busy
         for index in (2, 3):
             self._context_menu.entryconfig(index, state="normal" if editable else "disabled")
-        self._context_menu.entryconfig(5, label="Unfavorite" if fav else "Favorite")
         try:
             self._context_menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -1392,10 +1212,7 @@ class VaultPage(Page):
         if name:
             self.app.delete_selected(specific=[name])
 
-    def _ctx_favorite(self) -> None:
-        name = self._ctx_name()
-        if name:
-            self.app.toggle_favorite(name)
+
 
     def _ctx_properties(self) -> None:
         name = self._ctx_name()
@@ -1421,111 +1238,6 @@ class VaultPage(Page):
         )
 
 
-class LibraryPage(Page):
-    """Keyboard-accessible entry selection for Favorites and session history."""
-
-    favorites = False
-
-    def __init__(self, parent: tk.Misc, app: SecusbApp) -> None:
-        super().__init__(parent, app)
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        title = "Favorites" if self.favorites else "Recent files this session"
-        tk.Label(self, text=title, bg=BG, fg=FG, font=(FONT, 18, "bold")).grid(
-            row=0, column=0, sticky="w", pady=(0, 16)
-        )
-        self.tree = ttk.Treeview(self, columns=("path", "kind"), show="headings", height=8)
-        self.tree.heading("path", text="Path in vault", anchor="w")
-        self.tree.heading("kind", text="Type", anchor="w")
-        self.tree.column("path", width=310, minwidth=140)
-        self.tree.column("kind", width=110, stretch=False)
-        self.tree.grid(row=1, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(self, command=self.tree.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scroll.set)
-        self._paths: dict[str, str] = {}
-        self.tree.bind("<<TreeviewSelect>>", self._sync)
-        actions = tk.Frame(self, bg=BG)
-        actions.grid(row=2, column=0, sticky="ew", pady=(12, 0))
-        self.extract = ttk.Button(actions, text="Extract selected", command=self._extract_selected)
-        self.extract.pack(side="left")
-        self.remove = ttk.Button(
-            actions, text="Unfavorite selected" if self.favorites else "Clear recents",
-            command=self._remove_selected,
-        )
-        self.remove.pack(side="left", padx=8)
-        self.hint = tk.Label(actions, bg=BG, fg=MUTED, font=(FONT, 9))
-        self.hint.pack(side="left")
-
-    def _selected(self) -> list[str]:
-        return [self._paths[i] for i in self.tree.selection() if i in self._paths]
-
-    def _sync(self, _event=None) -> None:
-        count = len(self._selected())
-        active = bool(count and not self.app._busy and self.app.session)
-        self.extract.configure(state="normal" if active else "disabled")
-        removable = active if self.favorites else (self._paths and not self.app._busy)
-        self.remove.configure(state="normal" if removable else "disabled")
-        label = f"{count} selected" if self._paths else "No items"
-        self.hint.configure(text=label if self.app.session else "Open a vault first")
-
-    def on_show(self) -> None:
-        selected = set(self._selected())
-        self.tree.delete(*self.tree.get_children())
-        self._paths.clear()
-        session = self.app.session
-        if session and session.unlocked:
-            key = str(session.path)
-            entries = {e.name: e for e in session.list_entries()}
-            paths = (
-                library.get_favorites(key, entries) if self.favorites else library.get_recent(key)
-            )
-            for path in paths:
-                if path not in entries:
-                    continue
-                kind = "Folder" if entries[path].is_dir else "File"
-                item = self.tree.insert("", "end", values=(path, kind))
-                self._paths[item] = path
-                if path in selected:
-                    self.tree.selection_add(item)
-        self._sync()
-
-    def _extract_selected(self) -> None:
-        names = self._selected()
-        if names and not self.app._busy:
-            self.app._select_and_extract(names)
-
-    def _remove_selected(self) -> None:
-        session = self.app.session
-        if not session or self.app._busy:
-            return
-        names = self._selected() if self.favorites else list(self._paths.values())
-        question = (
-            f"Remove {len(names)} selected item(s) from Favorites?"
-            if self.favorites else "Clear all recent files for this session?"
-        )
-        if not names or not messagebox.askyesno(
-            APP_TITLE, question + "\n\nFiles in the vault will stay unchanged.",
-            parent=self.app.root, default="no",
-        ):
-            return
-        if session is not self.app.session:
-            return
-        if self.favorites:
-            for name in names:
-                if library.is_favorite(str(session.path), name):
-                    library.toggle_favorite(str(session.path), name)
-        else:
-            library.clear_recent(str(session.path))
-        self.app._refresh_all()
-
-
-class FavoritesPage(LibraryPage):
-    favorites = True
-
-
-class RecentsPage(LibraryPage):
-    pass
 
 
 class SecurityPage(Page):
@@ -1541,18 +1253,10 @@ class SecurityPage(Page):
         header = tk.Frame(self, bg=BG)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 16))
         tk.Label(
-            header, text="Security center", bg=BG, fg=FG, font=(FONT, 16, "bold")
+            header, text="Vault security", bg=BG, fg=FG, font=(FONT, 16, "bold")
         ).pack(side="left")
-        tk.Label(
-            header,
-            textvariable=self.app._vault_var,
-            bg=BG,
-            fg=MUTED,
-            font=(FONT, 9),
-        ).pack(side="right")
-
         cards = tk.Frame(self, bg=BG)
-        cards.grid(row=1, column=0, sticky="ew", pady=(0, 16))
+        cards.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         for index in range(3):
             cards.columnconfigure(index, weight=1)
 
@@ -1561,10 +1265,10 @@ class SecurityPage(Page):
         self._sec_backup = self._sec_card(cards, "Backup files", "None")
 
         actions = tk.Frame(self, bg=BG)
-        actions.grid(row=2, column=0, sticky="ew", pady=(0, 16))
+        actions.grid(row=2, column=0, sticky="ew", pady=(0, 10))
         tk.Label(
             actions,
-            text="Actions",
+            text="Check and back up your vault",
             bg=BG,
             fg=MUTED,
             font=(FONT, 9, "bold"),
@@ -1572,11 +1276,11 @@ class SecurityPage(Page):
         action_row = tk.Frame(actions, bg=BG)
         action_row.pack(fill="x")
         self.btn_sec_verify = ttk.Button(
-            action_row, text="Verify vault", command=self.app.verify_open_vault
+            action_row, text="Check integrity", command=self.app.verify_open_vault
         )
         self.btn_sec_verify.pack(side="left")
         self.btn_sec_backup = ttk.Button(
-            action_row, text="Backup now", command=self.app.backup_now
+            action_row, text="Create backup", command=self.app.backup_now
         )
         self.btn_sec_backup.pack(side="left", padx=(8, 0))
         self.btn_sec_restore = ttk.Button(
@@ -1594,22 +1298,20 @@ class SecurityPage(Page):
         rec.columnconfigure(0, weight=1)
         tk.Label(
             rec,
-            text="Security recommendations",
+            text="What is protected",
             bg=SURFACE,
             fg=FG,
             font=(FONT, 11, "bold"),
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
+        ).grid(row=0, column=0, sticky="ew", padx=16, pady=(9, 5))
         body = tk.Frame(rec, bg=SURFACE)
-        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 8))
         body.columnconfigure(0, weight=1)
         for index, text in enumerate(
             [
-                "Keep your passphrase safe. There is no password reset.",
-                "Verify the vault regularly to detect tampering or corruption.",
-                "Keep encrypted backups in a separate location from the vault.",
-                "Protect or delete extracted plaintext copies.",
-                "Lock the vault when you step away.",
+                "Only someone with the correct password can unlock the vault.",
+                "A separate encrypted backup helps recover from accidental loss.",
+                "Exported copies are readable; the USB drive can still be erased.",
             ]
         ):
             tk.Label(
@@ -1621,7 +1323,9 @@ class SecurityPage(Page):
                 anchor="w",
                 wraplength=620,
                 justify="left",
-            ).grid(row=index, column=0, sticky="w", pady=1)
+            ).grid(row=index, column=0, sticky="w", pady=3)
+        ttk.Button(body, text="Safety and limits", command=self.app.show_safety).grid(
+            row=3, column=0, sticky="w", pady=(8, 0))
 
     def _sec_card(self, parent: tk.Misc, label: str, value: str) -> tk.Label:
         card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
@@ -1695,19 +1399,10 @@ class SettingsPage(Page):
         pref.columnconfigure(0, weight=1)
         pref.columnconfigure(1, weight=1)
 
-        self._theme_row = self._pref_row(
-            pref, 0, "Theme",
-            ttk.Combobox(
-                pref, textvariable=self._theme_var,
-                values=("Dark",), state="readonly", width=18,
-            ),
-        )
-        self._theme_row.bind(
-            "<<ComboboxSelected>>", lambda _e: self._save_theme()
-        )
+
 
         self._autolock_row = self._pref_row(
-            pref, 1, "Auto-lock timeout",
+            pref, 0, "Lock after inactivity",
             ttk.Combobox(
                 pref, textvariable=self._autolock_var,
                 values=tuple(AUTOLOCK),
@@ -1719,7 +1414,7 @@ class SettingsPage(Page):
         )
 
         self._extract_dir_row = self._pref_row(
-            pref, 2, "Default extraction location",
+            pref, 1, "Save exported files in",
             ttk.Combobox(
                 pref, textvariable=self._extract_dir_var,
                 values=("Last used folder", "Documents", "Desktop"),
@@ -1731,7 +1426,7 @@ class SettingsPage(Page):
         )
 
         self._import_row = self._pref_row(
-            pref, 3, "Default import behavior",
+            pref, 2, "When importing duplicate names",
             ttk.Combobox(
                 pref, textvariable=self._import_behavior_var,
                 values=("Rename on collision", "Ask on collision"),
@@ -1743,7 +1438,7 @@ class SettingsPage(Page):
         )
 
         self._confirm_row = self._pref_row(
-            pref, 4, "Confirm single-file deletion",
+            pref, 3, "Ask before deleting a file",
             ttk.Checkbutton(
                 pref, variable=self._confirm_delete_var,
                 command=self._save_confirm_delete,
@@ -1754,7 +1449,7 @@ class SettingsPage(Page):
         actions.grid(row=2, column=0, sticky="ew", pady=(0, 16))
         tk.Label(
             actions,
-            text="Vault state",
+            text="Read-only protection",
             bg=BG,
             fg=MUTED,
             font=(FONT, 9, "bold"),
@@ -1766,8 +1461,9 @@ class SettingsPage(Page):
         )
         self.btn_set_readonly.pack(side="left")
         tk.Label(
-            actions, text="Folder and multi-item deletions always ask for confirmation.",
-            bg=BG, fg=MUTED, font=(FONT, 9), anchor="w",
+            actions, text="Read-only mode blocks changes, but still lets you export files.\n"
+                 "Folder and multi-item deletion always requires confirmation.",
+            bg=BG, fg=MUTED, font=(FONT, 9), anchor="w", justify="left",
         ).pack(anchor="w", pady=(12, 0))
 
     def _pref_row(
@@ -1882,7 +1578,7 @@ class AboutPage(Page):
         ).pack(anchor="w")
         tk.Label(
             inner2,
-            text=f"{os.name}  •  Python  {__import__('sys').version.split()[0]}",
+            text=f"{platform.system()}  •  Python  {platform.python_version()}",
             bg=SURFACE,
             fg=FG,
             font=(FONT, 9),
@@ -1891,9 +1587,9 @@ class AboutPage(Page):
         links = tk.Frame(self, bg=BG)
         links.grid(row=2, column=0, sticky="ew", pady=(0, 16))
         for text, url in (
-            ("Repository", "https://github.com/risha/Sec-USB"),
-            ("Documentation", "README.md"),
-            ("Security", "SECURITY.md"),
+            ("Repository", "https://github.com/RISHABH12005/Sec-USB"),
+            ("Documentation", "https://github.com/RISHABH12005/Sec-USB/blob/main/README.md"),
+            ("Security", "https://github.com/RISHABH12005/Sec-USB/blob/main/SECURITY.md"),
         ):
             btn = ttk.Button(
                 links, text=text,
@@ -1947,7 +1643,7 @@ class SecusbApp:
         self._auto_lock_minutes = AUTOLOCK[_autolock_choice()]
         self._last_extract_dir = Path.home()
         self._vault_dir = Path.home()
-        self._location_var = tk.StringVar(value="Browse location: Home folder")
+        self._location_var = tk.StringVar(value="Home folder")
         self._last_activity = time.monotonic()
         self._last_dir = Path.home()
 
@@ -1957,10 +1653,17 @@ class SecusbApp:
         self._vault_var = tk.StringVar(value="No vault open")
         self._session_state = tk.StringVar(value="LOCKED")
         self._count_var = tk.StringVar(value="0 files")
-        self._song_var = tk.StringVar(value="Select one song in the list")
 
         root.title(f"{APP_TITLE} {__version__}")
         root.configure(bg=BG)
+        self._brand_mark = None
+        try:
+            mark = tk.PhotoImage(master=root, file=str(Path(__file__).with_name("sec-usb.png")))
+            root.iconphoto(True, mark)
+            self._brand_mark = mark.subsample(8, 8)
+            self._window_icon = mark
+        except tk.TclError:
+            pass
         _configure_theme(root)
 
         self._build_shell()
@@ -1995,15 +1698,12 @@ class SecusbApp:
 
         brand = tk.Frame(sidebar, bg=SURFACE)
         brand.grid(row=0, column=0, sticky="ew", padx=18, pady=(22, 10))
-        tk.Label(
-            brand, text=APP_TITLE, bg=SURFACE, fg=ACCENT_STRONG,
-            font=(FONT, 15, "bold"),
-        ).pack(anchor="w")
+        if self._brand_mark:
+            tk.Label(brand, image=self._brand_mark, bg=SURFACE).pack(side="left", padx=(0, 8))
+        tk.Label(brand, text=APP_TITLE, bg=SURFACE, fg=FG,
+                 font=(FONT, 15, "bold")).pack(side="left")
         nav_items = [
-            ("Overview", "dashboard", self._nav_dashboard),
-            ("Vault files", "vault", self._nav_vault),
-            ("Favorites", "favorites", self._nav_favorites),
-            ("Vault activity", "recents", self._nav_recents),
+            ("Vault", "dashboard", self._nav_dashboard),
             ("Security", "security", self._nav_security),
             ("Settings", "settings", self._nav_settings),
             ("About", "about", self._nav_about),
@@ -2017,18 +1717,11 @@ class SecusbApp:
             btn.grid(row=index + 1, column=0, sticky="ew", padx=14, pady=2)
             self._nav_buttons[page_id] = btn
 
-        sep = ttk.Separator(sidebar, orient="horizontal")
-        sep.grid(row=len(nav_items) + 1, column=0, sticky="ew", padx=14, pady=12)
 
-        bottom_items = [
-            ("Safety & limits", self.show_safety),
-        ]
-        for index, (label, command) in enumerate(bottom_items):
-            btn = ttk.Button(
-                sidebar, text=label, style="Nav.TButton", command=command
-            )
-            btn.grid(row=len(nav_items) + 2 + index, column=0,
-                     sticky="ew", padx=14, pady=2)
+        sidebar.rowconfigure(5, weight=1)
+        tk.Label(sidebar, text="LOCAL STORAGE", bg=SURFACE, fg=MUTED,
+                 font=(FONT, 8, "bold"), anchor="w").grid(
+            row=6, column=0, sticky="ew", padx=20, pady=(8, 16))
 
         # Keep vault actions available on every page.
         top = tk.Frame(outer, bg=SURFACE, padx=20, pady=10)
@@ -2040,12 +1733,6 @@ class SecusbApp:
         self._state_pill.pack(side="left")
         self._header_lock = ttk.Button(top, text="Lock", command=self.lock_vault)
         self._header_lock.pack(side="right")
-        self._header_create = ttk.Button(top, text="Create vault", command=self.create_vault)
-        self._header_create.pack(side="right", padx=8)
-        self._header_open = ttk.Button(
-            top, text="Open vault", style="Accent.TButton", command=self.open_vault,
-        )
-        self._header_open.pack(side="right")
         tk.Label(
             top, textvariable=self._vault_var, bg=SURFACE, fg=FG,
             font=(FONT, 10), anchor="w", width=1, justify="left",
@@ -2084,8 +1771,6 @@ class SecusbApp:
         for page_id, page_class in (
             ("dashboard", DashboardPage),
             ("vault", VaultPage),
-            ("favorites", FavoritesPage),
-            ("recents", RecentsPage),
             ("security", SecurityPage),
             ("settings", SettingsPage),
             ("about", AboutPage),
@@ -2103,7 +1788,7 @@ class SecusbApp:
         page.grid()
         page.tkraise()
         for pid, btn in self._nav_buttons.items():
-            if pid == page_id:
+            if pid == page_id or (page_id == "vault" and pid == "dashboard"):
                 btn.configure(style="NavActive.TButton")
             else:
                 btn.configure(style="Nav.TButton")
@@ -2118,16 +1803,12 @@ class SecusbApp:
         return "break"
 
     def _nav_dashboard(self) -> None:
-        self._show_page("dashboard")
+        self._show_page("vault" if self.session and self.session.unlocked else "dashboard")
 
     def _nav_vault(self) -> None:
         self._show_page("vault")
 
-    def _nav_favorites(self) -> None:
-        self._show_page("favorites")
 
-    def _nav_recents(self) -> None:
-        self._show_page("recents")
 
     def _nav_security(self) -> None:
         self._show_page("security")
@@ -2309,6 +1990,12 @@ class SecusbApp:
         self._header_open.configure(state=can_open)
         self._header_create.configure(state=can_open)
         self._header_lock.configure(state="normal" if unlocked and not self._busy else "disabled")
+        if unlocked:
+            if not self._header_lock.winfo_manager():
+                self._header_lock.pack(
+                    side="right", before=self._header_lock.master.winfo_children()[-1])
+        else:
+            self._header_lock.pack_forget()
         nav_pages = self._pages.get("vault")
         if isinstance(nav_pages, VaultPage):
             selection = nav_pages._selected_names()
@@ -2557,22 +2244,13 @@ class SecusbApp:
             if self.session.read_only else "Vault editing enabled."
         )
 
-    def toggle_favorite(self, vault_path: str) -> None:
-        session = self._require_session()
-        if session is None:
-            return
-        is_fav = library.toggle_favorite(str(session.path), vault_path)
-        log_event("favorite_toggled", count=1, favorite=is_fav)
-        self._set_status(
-            f"{'Added to' if is_fav else 'Removed from'} favorites.", "info"
-        )
-        self._refresh_all()
+
 
     def _refresh_all(self) -> None:
         page = self._pages.get("vault")
         if isinstance(page, VaultPage):
             page._refresh()
-        for pid in ("dashboard", "favorites", "recents", "security"):
+        for pid in ("dashboard", "security"):
             p = self._pages.get(pid)
             if p is not None:
                 p.on_show()
@@ -2588,7 +2266,7 @@ class SecusbApp:
         )
         if folder:
             self._vault_dir = Path(folder)
-            self._location_var.set(f"Browse location: {folder}")
+            self._location_var.set(str(folder))
 
     def _location_available(self) -> bool:
         if self._vault_dir.is_dir():
@@ -2606,9 +2284,9 @@ class SecusbApp:
             parent=self.root,
             title="Create an encrypted vault",
             initialdir=str(self._vault_dir),
-            initialfile="SecureVault-vault.smusb",
+            initialfile="Sec-USB-vault.smusb",
             defaultextension=".smusb",
-            filetypes=[("SecureVault encrypted vault", "*.smusb"), ("All files", "*.*")],
+            filetypes=[("Sec-USB encrypted vault", "*.smusb"), ("All files", "*.*")],
         )
         if not path:
             return
@@ -2647,10 +2325,10 @@ class SecusbApp:
             return
         path = filedialog.askopenfilename(
             parent=self.root,
-            title="Open a SecureVault vault",
+            title="Open a Sec-USB vault",
             initialdir=str(self._vault_dir),
             filetypes=[
-                ("SecureVault encrypted vault", "*.smusb"),
+                ("Sec-USB encrypted vault", "*.smusb"),
                 ("All files", "*.*"),
             ],
         )
@@ -2984,7 +2662,7 @@ class SecusbApp:
             title="Choose an encrypted backup to verify",
             initialdir=str(self._last_dir),
             filetypes=[
-                ("SecureVault encrypted vault", "*.smusb"),
+                ("Sec-USB encrypted vault", "*.smusb"),
                 ("All files", "*.*"),
             ],
         )
@@ -3027,7 +2705,7 @@ class SecusbApp:
             title="Choose an encrypted backup to restore",
             initialdir=str(self._last_dir),
             filetypes=[
-                ("SecureVault encrypted vault", "*.smusb"),
+                ("Sec-USB encrypted vault", "*.smusb"),
                 ("All files", "*.*"),
             ],
         )
@@ -3062,7 +2740,7 @@ class SecusbApp:
             initialfile=f"restored-{source.name}",
             defaultextension=".smusb",
             filetypes=[
-                ("SecureVault encrypted vault", "*.smusb"),
+                ("Sec-USB encrypted vault", "*.smusb"),
                 ("All files", "*.*"),
             ],
         )
@@ -3349,8 +3027,8 @@ def _configure_theme(root: tk.Tk) -> None:
 
     style.configure(
         "NavActive.TButton",
-        background=ACCENT,
-        foreground=ACCENT_TEXT,
+        background=SURFACE_ALT,
+        foreground=ACCENT_STRONG,
         padding=(12, 8),
         anchor="w",
         borderwidth=0,
@@ -3359,8 +3037,8 @@ def _configure_theme(root: tk.Tk) -> None:
     )
     style.map(
         "NavActive.TButton",
-        background=[("active", ACCENT_STRONG), ("pressed", ACCENT_STRONG)],
-        foreground=[("active", ACCENT_TEXT)],
+        background=[("active", BORDER), ("pressed", BORDER)],
+        foreground=[("active", ACCENT_STRONG)],
     )
 
     style.configure(
@@ -3383,7 +3061,7 @@ def _configure_theme(root: tk.Tk) -> None:
     )
     style.map(
         "Treeview",
-        background=[("selected", "#30574b")],
+        background=[("selected", "#245b62")],
         foreground=[("selected", "#ffffff")],
     )
     style.map(
@@ -3402,15 +3080,6 @@ def _configure_theme(root: tk.Tk) -> None:
         darkcolor=BORDER,
         padding=6,
     )
-
-    style.configure(
-        "TScrollbar",
-        background=SURFACE_ALT,
-        troughcolor=SURFACE,
-        bordercolor=SURFACE,
-        arrowcolor=MUTED,
-    )
-    style.map("TScrollbar", background=[("active", BORDER)])
 
     style.configure(
         "Horizontal.TProgressbar",

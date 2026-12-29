@@ -96,12 +96,9 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(str(vault_page.btn_add.cget("state")), "disabled")
         self.assertEqual(str(vault_page.btn_extract.cget("state")), "normal")
 
-        recents = self.app._pages["recents"]
-        with patch("secusb.ui.messagebox.askyesno", return_value=True):
-            recents._remove_selected()
-        self.assertEqual(library.get_recent(str(vault_path)), [])
-
+        self.assertEqual(library.get_recent(str(vault_path)), ["song.mp3"])
         self.app._force_lock()
+        self.assertEqual(library.get_recent(str(vault_path)), [])
         self.root.update_idletasks()
         self.assertEqual(self.app.state_pill.cget("text"), "No vault open")
         self.assertIsNone(self.app.session)
@@ -244,27 +241,25 @@ class UiSmokeTests(unittest.TestCase):
         self.app._auto_lock_tick()
         self.assertFalse(session.unlocked)
 
-    def test_selection_controls_on_favorites_and_recents(self):
-        session = self._open_test_session()
-        samples = [self.tmp / name for name in ("one.bin", "two.bin")]
-        for item in samples:
-            item.write_bytes(b"data")
-            library.toggle_favorite(str(session.path), item.name)
-            library.record_recent(str(session.path), item.name)
-        session.add_files(samples)
-        for page_id in ("recents", "favorites"):
-            self.app._show_page(page_id)
-            page = self.app._pages[page_id]
-            self.assertEqual(str(page.extract["state"]), "disabled")
-            page.tree.selection_set(page.tree.get_children()[0])
-            with patch.object(self.app, "_select_and_extract") as extract:
-                page._extract_selected()
-                extract.assert_called_once_with(["two.bin"])
-        with patch("secusb.ui.messagebox.askyesno", return_value=True):
-            page._remove_selected()
-        self.assertTrue(library.is_favorite(str(session.path), "one.bin"))
-        self.assertFalse(library.is_favorite(str(session.path), "two.bin"))
-        self.assertEqual(len(session.list_files()), 2)
+    def test_simplified_navigation_has_no_history_pages_or_visible_scrollbars(self):
+        self.assertEqual(set(self.app._nav_buttons), {"dashboard", "security", "settings", "about"})
+        self.assertNotIn("favorites", self.app._pages)
+        self.assertNotIn("recents", self.app._pages)
+        self.assertEqual(self.root.title().split()[0], "Sec-USB")
+        self.assertIsNotNone(self.app._brand_mark)
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+        self.assertFalse(any(w.winfo_class() in ("Scrollbar", "TScrollbar")
+                             for w in widgets(self.root)))
+        self.assertEqual(self.app._header_open.winfo_manager(), "pack")
+        self.assertEqual(self.app._header_lock.winfo_manager(), "")
+        self._open_test_session()
+        self.app._nav_dashboard()
+        self.assertEqual(self.app._pages["vault"].winfo_manager(), "grid")
+        self.assertEqual(self.app._pages["dashboard"].winfo_manager(), "")
+        self.assertEqual(self.app._header_lock.winfo_manager(), "pack")
 
     def test_context_actions_keep_labels_and_honor_read_only(self):
         session = self._open_test_session()
@@ -280,7 +275,7 @@ class UiSmokeTests(unittest.TestCase):
         ):
             page._on_right_click(SimpleNamespace(y=0, x_root=0, y_root=0))
         self.assertEqual(menu.entrycget(2, "label"), "Rename")
-        self.assertEqual(menu.entrycget(5, "label"), "Unfavorite")
+        self.assertEqual(menu.entrycget(5, "label"), "Properties")
         for i in (2, 3):
             self.assertEqual(menu.entrycget(i, "state"), "disabled")
 

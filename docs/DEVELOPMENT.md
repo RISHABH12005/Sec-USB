@@ -1,4 +1,4 @@
-# SecureVault developer guide
+# Sec-USB developer guide
 
 ## Source tree and boundaries
 
@@ -64,11 +64,11 @@ Test a missing location by removing an empty disposable directory.
 Install build dependencies with `python -m pip install -r requirements-build.txt`.
 On Windows with Inno Setup 6 installed, run
 `.\installer\build-windows.ps1 -Python .\.venv\Scripts\python.exe`.
-The script produces `dist/SecureVault.exe` and
-`installer/output/SecureVault-Setup.exe`.
+The script produces `dist/Sec-USB.exe` and
+`installer/output/Sec-USB-Setup.exe`.
 
-On Linux run `python -m PyInstaller --clean --onefile --name SecureVault secusb_usb.py`.
-On macOS run `python -m PyInstaller --clean --windowed --name SecureVault secusb_usb.py`.
+On Linux run `python -m PyInstaller --clean --onefile --name Sec-USB --add-data "secusb/sec-usb.png:secusb" secusb_usb.py`.
+On macOS run `python -m PyInstaller --clean --windowed --name Sec-USB --add-data "secusb/sec-usb.png:secusb" secusb_usb.py`.
 Verify the resulting launcher and round-trip disposable data on each target.
 See [project status](PROJECT_STATUS.md) for outstanding package and device checks.
 
@@ -84,19 +84,28 @@ allows the compiler to live under a build directory. Use `-PortableOnly`
 to omit Inno Setup. This procedure repeats the build steps. Timestamps and
 the tool environment can change executable hashes.
 
-| Local unsigned artifact | Bytes | SHA-256 |
+| Previous 1.2.0 preview unsigned artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
 | dist/SecureVault.exe | 15,498,152 | `07E37DF38B097307414713D0C56A12661CE1D9A2CFB45570788137B1A27B06A0` |
 | installer/output/SecureVault-Setup.exe | 17,112,543 | `CE26DE5810F20DBBB958B085B2BB91AC3FB637B484B89E70F11DF80DBCFBBD45` |
 
 The portable launcher passed `--smoke-test`. The normal installer was compiled
 only. To check payload delivery without changing application registration,
-compile `ISCC.exe /DIsolatedTest installer\SecureVault.iss` and use the
+compile `ISCC.exe /DIsolatedTest installer\Sec-USB.iss` and use the
 test-only installer under `build/phase3` with `/VERYSILENT /NORESTART /NOICONS`
 and an explicit `/DIR` pointing to a fresh temporary folder. This variant
 omits shortcuts, registration, previous install lookup and uninstaller.
 The extracted executable matched the portable SHA-256 and passed the same
 launch test. Standard install, upgrade and uninstall belong in a clean VM.
+
+### Redesigned Sec-USB Windows build
+The current local portable launcher passed its smoke test and the isolated
+installer delivered a byte-identical, smoke-tested payload. These are unsigned.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| dist/Sec-USB.exe | 15,549,533 | DB3CA43BE90C406340D0A5E9817ADB6DE46A6715F672FB1779612399826629CB |
+| installer/output/Sec-USB-Setup.exe | 17,177,113 | ABF45DF6900C1707F6F693DC85E44E256998E7815DA430437CAE36F2F1324743 |
 
 ## Cross-host vault exchange
 

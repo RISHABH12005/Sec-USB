@@ -36,6 +36,9 @@ secureusb = "secusb.ui:main"
 [tool.setuptools]
 packages = ["secusb"]
 
+[tool.setuptools.package-data]
+secusb = ["sec-usb.png", "sec-usb.ico"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"

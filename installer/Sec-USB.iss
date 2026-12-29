@@ -1,7 +1,7 @@
-#define MyAppName "SecureVault"
+#define MyAppName "Sec-USB"
 #define MyAppVersion "1.2.0"
-#define MyPublisher "SecureVault"
-#define MyExeName "SecureVault.exe"
+#define MyPublisher "Sec-USB"
+#define MyExeName "Sec-USB.exe"
 
 [Setup]
 #ifdef IsolatedTest
@@ -20,14 +20,15 @@ DefaultDirName={localappdata}\Programs\SecureVault
 DefaultGroupName={#MyAppName}
 #ifdef IsolatedTest
 OutputDir=..\build\phase3
-OutputBaseFilename=SecureVault-IsolatedTest
+OutputBaseFilename=Sec-USB-IsolatedTest
 #else
 OutputDir=output
-OutputBaseFilename=SecureVault-Setup
+OutputBaseFilename=Sec-USB-Setup
 #endif
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\secusb\sec-usb.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
