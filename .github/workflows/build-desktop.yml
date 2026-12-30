@@ -262,10 +262,45 @@ jobs:
             exit 1
           fi
 
+  attest-artifacts:
+    name: Attest and verify four build packages
+    needs: verify-artifacts
+    if: github.event_name != 'pull_request' && github.repository == 'RISHABH12005/Sec-USB' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Sec-USB-*
+          path: release-files
+          merge-multiple: true
+      - *verify-packages
+      - name: Generate GitHub build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            release-files/Sec-USB-Setup.exe
+            release-files/Sec-USB-Linux-x86_64.AppImage
+            release-files/Sec-USB-macOS-x86_64.dmg
+            release-files/Sec-USB-macOS-arm64.dmg
+      - name: Verify all four attestations against this repository and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in Sec-USB-Setup.exe Sec-USB-Linux-x86_64.AppImage Sec-USB-macOS-x86_64.dmg Sec-USB-macOS-arm64.dmg; do
+            gh attestation verify "release-files/$package" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build-desktop.yml"
+          done
+
   release-draft:
     name: Prepare verified release draft
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: verify-artifacts
+    needs: [verify-artifacts, attest-artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -281,6 +316,8 @@ jobs:
         run: |
           {
             echo 'Linux targets Ubuntu 24.04 x86_64. Windows and Linux builds are unsigned. macOS apps are ad hoc signed only, without Developer ID or notarization.'
+            echo
+            echo 'All four application downloads have GitHub build provenance attestations. Verify a downloaded file with `gh attestation verify <file> --repo RISHABH12005/Sec-USB`. This is not OS-level publisher signing.'
             echo
             echo '### SHA-256'
             echo '```text'
