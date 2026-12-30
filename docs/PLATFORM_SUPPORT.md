@@ -6,13 +6,17 @@ other versions, devices or operating systems is implied.
 
 | Host | Evidence or required validation |
 | --- | --- |
-| Windows 11 x64 build 26300 | Source suite on Python 3.12.14. Portable build with 3.13.15 and isolated installer payload launched. Standard install and uninstall pending. |
-| Windows 10 22H2 x64 and other Windows 11 builds | Intended desktop targets. Verify runtime, Tk scaling, launch and per-user installation separately. No x86 or native ARM64 artifact here. |
-| Ubuntu 24.04 x64 | Existing CI packaging target. No local test because WSL could not start. |
-| Debian 13 x86_64 | Source fixture exchange passed in both directions with Windows. The .deb was reproducible and extracted modules passed fixture checks. Installation, GUI and hardware remain unverified. |
-| Ubuntu 22.04, Debian 12, Fedora 42/43, Linux Mint 22 | Source validation candidates only. Require compatible Python, Tk, cryptography and graphical session. Validate the packaged binary separately against each glibc and desktop environment. Check package dependency versions before using the .deb. No RPM was built. |
-| macOS 15 Intel | Existing CI bundle target. No local build or test. |
-| macOS 14 and 15 Intel and Apple Silicon, macOS 26 on compatible hardware | Validate native x86_64 and arm64 separately. No Apple Silicon build, Rosetta check, signing or notarization here. |
+| Windows 11 x64 build 26300 | Per-user unsigned preview installation, upgrade, native file pickers, NTFS USB round-trip and recovery passed on OM16. CI tested installation and removal in an isolated location. Trusted signing and clean-machine reputation checks remain outstanding. |
+| Windows 10 22H2 x64 and other Windows 11 builds | Validate runtime, display scaling and installation separately. No x86 or native ARM64 artifact. |
+| Ubuntu 24.04 x86_64 | CI tests the AppImage in extract-and-run mode on Xvfb and runs the extracted Debian entry point. Normal FUSE launch and apt installation remain outstanding. OM16 WSL is unavailable. |
+| Debian 13 x86_64 | Source exchange with Windows passed. Debian package contents were checked after extraction. System installation, desktop launch and hardware remain unverified. |
+| Ubuntu 22.04, Debian 12, Fedora, Linux Mint | Additional compatibility targets. Verify glibc, desktop, runtime dependencies and packaging separately. |
+| macOS 15 Intel and Apple Silicon | CI built the two ad hoc preview DMGs and smoke-tested mounted bundles. Real-device installation and Gatekeeper acceptance of production builds are outstanding. |
+| Other macOS versions | Verify the supported OS range on each architecture before claiming compatibility. |
+
+The CI results above refer to [desktop run 52816056181](https://github.com/RISHABH12005/Sec-USB/actions/runs/52816056181)
+at `7255c9b`. Recheck the exact candidate after any change.
+See [production checks](PRODUCTION.md) for release gates and the safe reconnect procedure.
 
 ## Bidirectional source fixture verification
 
@@ -28,18 +32,18 @@ and physical USB behavior still require separate testing.
 
 ## Mounted storage
 
-Choose a mounted folder in Overview. The native picker determines the final
+Use **Choose drive or folder** in Vault. The native picker determines the final
 path. A readable path is needed to open the vault. Changes need permission
 to create lock and temporary files and rename in the containing directory.
 Extraction needs writable output space and the app also needs local scratch
 space. Check available bytes on both volumes. Application read-only mode is
 a separate control from a read-only mount.
 
-| Filesystem | Windows | Linux | macOS | SecureVault test |
+| Filesystem | Windows | Linux | macOS | Sec-USB test |
 | --- | --- | --- | --- | --- |
 | FAT32 | Native | vfat driver | MS-DOS FAT | Pending |
 | exFAT | Native | exFAT driver | Native | Pending |
-| NTFS | Native | Depends on driver and mount options | Typically read-only by default | Windows local C drive only |
+| NTFS | Native | Depends on driver and mount options | Typically read-only by default | Windows local disk and 256 GB external SanDisk USB |
 | ext4 | No native desktop mount assumed | Native | No native mount assumed | Pending |
 | APFS | No native mount assumed | No native mount assumed | Native | Pending |
 
@@ -49,13 +53,13 @@ permissions. See [Microsoft](https://learn.microsoft.com/en-us/windows/win32/fil
 and [Linux NTFS3](https://docs.kernel.org/filesystems/ntfs3.html).
 
 - USB-A and USB-C are connectors. USB 2.0, USB 3.x and USB4 are transport
-  candidates. None was physically tested here. The app operates on files
+  candidates. The specific connection generation was not measured. The app operates on files
   after the host has mounted a volume.
 - GPT and MBR are handled by the host. Neither partition scheme was exercised
   or modified. No raw device operations or formatting are needed.
 - Capacity examples for hardware tests include 8, 32, 64, 128, 256 and
-  512 GB, 1 TB and larger drives. No physical capacity was validated.
-  FAT32 limits one file to 4 GiB minus one byte. SecureVault applies its own
+  512 GB, 1 TB and larger drives. Only the 256 GB device was checked in this Windows run.
+  FAT32 limits one file to 4 GiB minus one byte. Sec-USB applies its own
   lower 4,032 MiB limit on every volume regardless of drive size. See
   [storage limits](STORAGE.md) for details.
 - Tests simulate missing mounts, insufficient space, read-only sessions and

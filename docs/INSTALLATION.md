@@ -1,6 +1,6 @@
 # Installing Sec-USB
 
-Choose the [download for your system](../README.md#install-and-launch).
+Choose the [download for your system](../README.md#download).
 Check its SHA-256 digest against the release notes before running it. On Windows
 use `Get-FileHash .\Sec-USB-Setup.exe`, on Linux use `sha256sum`, and on macOS
 use `shasum -a 256` with the downloaded filename. Stop if the digest differs.
@@ -14,11 +14,15 @@ succeed before packaging. The Windows portable EXE and extracted Debian package
 are internal checks. Each macOS job verifies its mounted read-only disk image.
 The Linux job validates the AppImage metadata and runs it under Xvfb.
 
-CI keeps packages and checksum manifests for 14 days. A version tag creates a
-draft only after the four package digests pass verification. The draft contains
+CI keeps packages and checksum manifests for 14 days. An explicit preview tag creates a
+draft prerelease only after the four package digests pass verification. The draft contains
 the Windows installer, Linux x86_64 AppImage and separate Intel and Apple
 Silicon DMGs. Its notes include the four digests. Publishing is a separate
 decision. [CodeQL](../.github/workflows/codeql.yml) runs independently.
+
+Stable tags are blocked pending trusted publisher signing and notarization.
+See the [release readiness checks](PRODUCTION.md) for the preview tag syntax,
+Windows signature verification and outstanding hardware tests.
 
 ## Run from source on Windows
 

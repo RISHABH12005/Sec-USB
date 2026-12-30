@@ -142,6 +142,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 5
+        env:
+          PUBLISHER_SHA256: ${{ vars.SECUSB_WINDOWS_PUBLISHER_SHA256 }}
         run: |
           function Invoke-CheckedProcess($path, $arguments) {
             $process = Start-Process -FilePath $path -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
@@ -150,13 +152,20 @@ jobs:
             }
           }
 
-          Invoke-CheckedProcess './dist/Sec-USB.exe' '--smoke-test'
+          $verify = @{
+            Portable = './dist/Sec-USB.exe'
+            Setup = './installer/output/Sec-USB-Setup.exe'
+            PublisherSha256 = $env:PUBLISHER_SHA256
+          }
+          ./installer/verify-windows.ps1 @verify
+          Invoke-CheckedProcess $verify.Portable '--smoke-test'
           $installDir = Join-Path $env:RUNNER_TEMP "Sec-USB-$([guid]::NewGuid())"
           Invoke-CheckedProcess './installer/output/Sec-USB-Setup.exe' (
             "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
           )
           $installedApp = Join-Path $installDir 'Sec-USB.exe'
           try {
+            ./installer/verify-windows.ps1 @verify -Installed $installedApp
             Invoke-CheckedProcess $installedApp '--smoke-test'
           }
           finally {
@@ -243,6 +252,16 @@ jobs:
           verify macOS-arm64 Sec-USB-macOS-arm64.dmg
           sha256sum --check --strict ../verified-hashes.txt
 
+      - name: Block production tags until trusted signing and notarization are provisioned
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview([.-]?[0-9]+)?$ ]]; then
+            echo '::error::Only explicit preview tags are enabled. Production signing is unavailable.'
+            exit 1
+          fi
+
   release-draft:
     name: Prepare verified release draft
     if: startsWith(github.ref, 'refs/tags/v')
@@ -271,6 +290,7 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
+          prerelease: true
           body_path: release-notes.md
           fail_on_unmatched_files: true
           overwrite_files: false
