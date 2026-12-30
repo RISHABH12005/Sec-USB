@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from secusb import securetmp
+from secusb import player, securetmp
 
 
 class SecureTmpTests(unittest.TestCase):
@@ -61,3 +64,35 @@ class SecureTmpTests(unittest.TestCase):
             self.assertTrue(fresh_file.exists())
             self.assertTrue(unrelated.exists())
             self.assertTrue((unrelated / "keep.txt").exists())
+
+    def test_stale_cleanup_ignores_unrelated_files_and_reparse_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for prefix, name, cleanup in (
+                (player.TEMP_PREFIX, "track-1.mp3", player.cleanup_stale_temp_dirs),
+                (securetmp.SCRATCH_PREFIX, "secusb-verify-1.zip", securetmp.cleanup_stale_dirs),
+            ):
+                folder = root / (prefix + "test")
+                folder.mkdir()
+                known = folder / name
+                unrelated = folder / "keep.txt"
+                for path in (known, unrelated):
+                    path.write_bytes(b"test")
+                    os.utime(path, (1_600_000_000, 1_600_000_000))
+                os.utime(folder, (1_600_000_000, 1_600_000_000))
+                original = Path.lstat
+
+                def inspect(path, target=folder, lstat=original):
+                    if path == target:
+                        return SimpleNamespace(
+                            st_mode=stat.S_IFDIR,
+                            st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                        )
+                    return lstat(path)
+
+                with patch.object(Path, "lstat", inspect):
+                    self.assertEqual(cleanup(root), (0, 0))
+                self.assertTrue(known.exists())
+                self.assertEqual(cleanup(root), (1, 0))
+                self.assertFalse(known.exists())
+                self.assertEqual(unrelated.read_bytes(), b"test")

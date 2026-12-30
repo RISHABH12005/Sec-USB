@@ -85,17 +85,18 @@ If a drive disconnects, reconnect it and reopen the vault before retrying.
 
 ## Validation and documentation
 
-The current local Windows suite passed 202 tests and 81 subtests; one
-symlink test was skipped because the account cannot create symlinks. Ruff
-passed. A real NTFS junction was rejected. Disposable PDF, images, video,
-archives, code and nested folders were encrypted and extracted with matching
-content. Earlier Windows/Debian interoperability and a 3,994 MiB local NTFS
-round-trip also passed. These checks do not replace a security audit.
+Windows checks cover a disposable vault on an external NTFS SanDisk drive,
+including a nested project, a Unicode filename, a dotfile, empty folders,
+PDF, video, audio and an archive. The original and exported paths and SHA-256
+hashes matched. The [storage measurements](docs/STORAGE.md) include an earlier
+3,994 MiB random-file check on local NTFS. A successful example does not
+guarantee that every file near the limit will fit.
 
 ### Automated checks and releases
 
-- The desktop workflow runs lint, regression tests across Windows, Linux,
-  Intel macOS and Apple Silicon, then a runtime dependency audit.
+- The [desktop workflow](.github/workflows/build-desktop.yml) requires lint and
+  pytest on Windows, Linux and both Mac architectures, plus a separate
+  runtime dependency audit. Both jobs gate packaging.
 - Packaging verifies platform-specific launches, artifact formats and SHA-256
   digests before creating a draft for a version tag (`v*`). The draft
   includes checksums in its notes; publication remains a separate decision.
@@ -105,8 +106,8 @@ round-trip also passed. These checks do not replace a security audit.
   locked/read-only states and authentication failure. The application stores
   opaque bytes rather than executing or parsing imported code.
 
-The updated release pipeline needs a successful native-runner execution
-before the new package formats can be called verified.
+See the [installation and release guide](docs/INSTALLATION.md) for triggers,
+package checks and verification commands. Check CI for the exact revision you use.
 
 [Development and testing](docs/DEVELOPMENT.md) · [Platform matrix](docs/PLATFORM_SUPPORT.md) ·
 [Storage measurements](docs/STORAGE.md) · [Project status](docs/PROJECT_STATUS.md) ·

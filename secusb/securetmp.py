@@ -14,12 +14,19 @@ of accounts that can reach the files while they exist.
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 SCRATCH_PREFIX = "SecureUSB-scratch-"
 SCRATCH_MAX_AGE = 24 * 60 * 60
+_PAYLOAD_PREFIXES = tuple(
+    f"{app}-{kind}-"
+    for app in ("secusb", "secureusb")
+    for kind in ("empty", "payload", "new", "verify")
+)
 
 _directory: Path | None = None
 
@@ -29,7 +36,7 @@ def private_dir() -> Path:
     global _directory
     if _directory is not None:
         try:
-            if _directory.is_dir() and not _directory.is_symlink():
+            if plain_directory(_directory):
                 return _directory
         except OSError:
             pass
@@ -61,34 +68,64 @@ def cleanup_stale_dirs(
     containing only regular files are touched.  Symlinks are never followed.
     Returns ``(removed_files, failures)``.
     """
+    return cleanup_directories(temp_root, SCRATCH_PREFIX, older_than_seconds, is_payload_file)
+
+
+def is_payload_file(path: Path) -> bool:
+    return path.suffix == ".zip" and path.name.startswith(_PAYLOAD_PREFIXES)
+
+
+def _plain(info: os.stat_result) -> bool:
+    return not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def plain_directory(path: Path) -> bool:
+    """Inspect the entry itself. Windows junctions can report is_symlink() == False."""
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and _plain(info)
+
+
+def plain_file(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and _plain(info)
+
+
+def cleanup_directories(
+    temp_root: str | os.PathLike[str] | None,
+    prefix: str,
+    older_than_seconds: float,
+    matches: Callable[[Path], bool],
+) -> tuple[int, int]:
+    """Ignore unrelated entries even if their parent shares our temp prefix."""
     root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
-    now = time.time()
-    removed = 0
-    failures = 0
+    cutoff = time.time() - older_than_seconds
+    removed = failures = 0
     try:
-        candidates = list(root.glob(f"{SCRATCH_PREFIX}*"))
+        if not plain_directory(root):
+            return (0, 0)
+        candidates = list(root.glob(f"{prefix}*"))
     except OSError:
         return (0, 1)
-
     for directory in candidates:
         try:
-            if directory.is_symlink() or not directory.is_dir():
+            if not plain_directory(directory) or directory.lstat().st_mtime > cutoff:
                 continue
-            if now - directory.stat().st_mtime < older_than_seconds:
+            if directory == _directory:
                 continue
-            for child in directory.iterdir():
+            children = list(directory.iterdir())
+            if not children and (
+                prefix != SCRATCH_PREFIX or len(directory.name) != len(prefix) + 8
+            ):
+                continue
+            for child in children:
                 try:
-                    if child.is_symlink() or not child.is_file():
-                        continue
-                    if now - child.stat().st_mtime >= older_than_seconds:
+                    if matches(child) and plain_file(child) and child.lstat().st_mtime <= cutoff:
                         child.unlink()
                         removed += 1
                 except OSError:
                     failures += 1
-            try:
+            if not any(directory.iterdir()):
                 directory.rmdir()
-            except OSError:
-                failures += 1
         except OSError:
             failures += 1
     return (removed, failures)

@@ -1,18 +1,24 @@
-# Installing SecureVault
+# Installing Sec-USB
 
-SecureVault is currently a desktop application. Builds must be created separately for each operating system; a Windows executable does not run natively on Android, iOS, macOS, or Linux.
+Choose the [download for your system](../README.md#install-and-launch).
+Check its SHA-256 digest against the release notes before running it. On Windows
+use `Get-FileHash .\Sec-USB-Setup.exe`, on Linux use `sha256sum`, and on macOS
+use `shasum -a 256` with the downloaded filename. Stop if the digest differs.
 
-## Download a build
+## Release builds
 
-1. Open the repository's **Actions** tab.
-2. Select **Test and package SecureVault** and choose **Run workflow**, or push a version tag such as `v1.2.0`.
-3. Wait for all test-and-build jobs to finish successfully.
-4. Open the completed workflow run and download the artifact for your operating system:
-   - `SecureVault-Windows`
-   - `SecureVault-macOS`
-   - `SecureVault-Linux`
+The [desktop workflow](../.github/workflows/build-desktop.yml) runs on pull
+requests, pushes to main, version tags matching `v*`, a weekly schedule and
+manual dispatch. The four-platform test matrix and dependency audit must both
+succeed before packaging. The Windows portable EXE and extracted Debian package
+are internal checks. Each macOS job verifies its mounted read-only disk image.
+The Linux job validates the AppImage metadata and runs it under Xvfb.
 
-Artifacts from a manual workflow run are temporary (14 days). A tagged build publishes release assets when the workflow completes successfully.
+CI keeps packages and checksum manifests for 14 days. A version tag creates a
+draft only after the four package digests pass verification. The draft contains
+the Windows installer, Linux x86_64 AppImage and separate Intel and Apple
+Silicon DMGs. Its notes include the four digests. Publishing is a separate
+decision. [CodeQL](../.github/workflows/codeql.yml) runs independently.
 
 ## Run from source on Windows
 
@@ -31,14 +37,14 @@ Install Inno Setup 6 and use a 64-bit Windows Python environment with Tcl/Tk.
 From the repository directory, run:
 
 ```powershell
-.\.venv\Scripts\python -m pip install -r requirements-build.txt
+.\.venv\Scripts\python -m pip install -r installer/requirements-windows.txt
 .\installer\build-windows.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-The build writes the portable app to `dist/SecureVault.exe` and the setup wizard
-to `installer/output/SecureVault-Setup.exe`. Setup defaults to the current user's
+The build writes the portable app to `dist/Sec-USB.exe` and the setup wizard
+to `installer/output/Sec-USB-Setup.exe`. Setup defaults to the current user's
 Programs folder. GitHub Actions checks portable launch, installation, installed
-launch, and uninstall before uploading the files.
+launch, and uninstall before staging the installer.
 
 ## Important device compatibility
 

@@ -49,12 +49,13 @@ def configure(
 
 
 def _default_path() -> Path:
-    base = (
-        os.environ.get("LOCALAPPDATA")
-        or os.path.expandvars("%LOCALAPPDATA%")
-        or str(Path.home() / ".local" / "state")
-    )
-    return Path(base) / "SecureUSB" / "audit.log"
+    windows = os.name == "nt"
+    base = os.environ.get("LOCALAPPDATA" if windows else "XDG_STATE_HOME")
+    if base and Path(base).is_absolute():
+        root = Path(base)
+    else:
+        root = Path.home() / ("AppData/Local" if windows else ".local/state")
+    return root / "SecureUSB" / "audit.log"
 
 
 def log_event(event: str, **fields) -> None:

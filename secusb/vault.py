@@ -84,15 +84,6 @@ ATOMIC_REPLACE = os.replace
 # Temporary plaintext artifacts that can survive a crash or power loss.
 # They are removed on startup once they are old enough not to belong to a
 # concurrent instance.
-STALE_PAYLOAD_PREFIXES = (
-    "secusb-payload-",
-    "secusb-new-",
-    "secusb-empty-",
-    # Legacy prefixes remain eligible for cleanup after an upgrade.
-    "secureusb-payload-",
-    "secureusb-new-",
-    "secureusb-empty-",
-)
 STALE_PAYLOAD_MAX_AGE = 24 * 60 * 60
 
 
@@ -1346,14 +1337,16 @@ def cleanup_stale_payload_files(
     removed = 0
     failed = 0
     try:
+        if not securetmp.plain_directory(root):
+            return (0, 0)
         entries = list(root.iterdir())
     except OSError:
         return (0, 1)
     for entry in entries:
         try:
-            if entry.is_symlink() or not entry.is_file():
+            if not securetmp.is_payload_file(entry):
                 continue
-            if not entry.name.startswith(STALE_PAYLOAD_PREFIXES):
+            if not securetmp.plain_file(entry):
                 continue
             if now - entry.stat().st_mtime < older_than_seconds:
                 continue

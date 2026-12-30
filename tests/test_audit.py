@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from secusb import audit
 
@@ -28,6 +30,14 @@ class AuditTests(unittest.TestCase):
             json.loads(line)
             for line in self.log.read_text(encoding="utf-8").splitlines()
         ]
+
+    def test_missing_state_location_never_logs_in_working_directory(self):
+        with patch.dict(os.environ), patch.object(Path, "home", return_value=self.tmp):
+            for variable in ("LOCALAPPDATA", "XDG_STATE_HOME"):
+                os.environ.pop(variable, None)
+            self.assertTrue(audit._default_path().is_relative_to(self.tmp))
+            os.environ.update(LOCALAPPDATA="relative", XDG_STATE_HOME="relative")
+            self.assertTrue(audit._default_path().is_relative_to(self.tmp))
 
     def test_writes_allowed_fields(self) -> None:
         audit.log_event("vault_created", count=2, reason="ok", read_only=False)

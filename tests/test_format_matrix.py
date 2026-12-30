@@ -106,6 +106,10 @@ class FormatTests(VaultTestBase):
         for name, sample in SOURCES.items():
             self.make_source(name, (sample + "\n").encode(), folder="code")
         self.make_source("unknown.xyz123", bytes(range(256)), folder="data")
+        self.make_source(".gitignore", b"build/\n", folder="project")
+        self.make_source("index.ts", b"export const value = 1;", folder="project/src")
+        self.make_source("index.ts", b"export const value = 2;", folder="project/tests")
+        self.make_source("caf\u00e9.md", b"# Demo", folder="project/docs")
         self.make_source("LICENSE", b"example\r\n")
         self.make_source("blank.pdf", blank_pdf())
         self.make_source("silent.avi", silent_video())

@@ -676,6 +676,10 @@ class PropertiesDialog(tk.Toplevel):
 # ------------------------------------------------------------------ pages
 
 
+# Closing these prompts on lock also discards unfinished edits and passwords.
+_PRIVATE_DIALOGS = (PropertiesDialog, TextPromptDialog, PasswordDialog, ConfirmDialog)
+
+
 class Page(tk.Frame):
     """Base class for a content page."""
 
@@ -1053,7 +1057,7 @@ class VaultPage(Page):
             self._empty_files.place(relx=0.5, rely=0.5, anchor="center")
             self._vault_pill.configure(text="No vault open")
             for child in self.app.root.winfo_children():
-                if isinstance(child, PropertiesDialog):
+                if isinstance(child, _PRIVATE_DIALOGS):
                     child.destroy()
             self._breadcrumbs("")
             self.app._count_var.set("0 files")
@@ -2133,9 +2137,6 @@ class SecusbApp:
             return
         prior_focus = self.root.focus_get()
         self._busy = True
-        self._verification = "Not checked yet"
-        if self.session:
-            self._pages["security"]._sec_integrity.configure(text=self._verification)
         self._set_status(message)
         self._sync_ui()
         dialog = BusyDialog(self.root, message)
@@ -2171,6 +2172,7 @@ class SecusbApp:
         self.root.after(80, poll)
 
     def _handle_error(self, exc: BaseException) -> None:
+        self._reset_verification()
         short = "Operation failed."
         if isinstance(exc, AuthenticationError):
             messagebox_title = "Incorrect password or damaged vault"
@@ -2539,6 +2541,7 @@ class SecusbApp:
             library.record_activity(str(self.session.path), files)
 
     def _after_add(self, result: AddResult) -> None:
+        self._reset_verification()
         self._record_files(result.added)
         self._refresh_all()
         if not result.added and not result.folders_added:
@@ -2600,6 +2603,7 @@ class SecusbApp:
         )
 
     def _after_new_folder(self, path: str | None) -> None:
+        self._reset_verification()
         self._refresh_all()
         if path is None:
             self._set_status("That folder already exists.", "info")
@@ -2677,6 +2681,7 @@ class SecusbApp:
         )
 
     def _after_delete(self, result: DeleteResult) -> None:
+        self._reset_verification()
         self._refresh_all()
         message = f"Removed {len(result.removed)} item(s) from the vault."
         if result.backup is not None:
@@ -2685,6 +2690,7 @@ class SecusbApp:
         log_event("files_removed", count=len(result.removed))
 
     def _after_rename(self, old: str, new: str, backup: Path | None) -> None:
+        self._reset_verification()
         if self.session and any(entry.name == new for entry in self.session.list_files()):
             self._record_files([new])
         self._refresh_all()
@@ -2713,6 +2719,11 @@ class SecusbApp:
             pass
 
     # ----------------------------------------------------- verify and restore
+
+    def _reset_verification(self) -> None:
+        self._verification = "Not checked yet"
+        if self.session:
+            self._pages["security"]._sec_integrity.configure(text=self._verification)
 
     def verify_open_vault(self) -> None:
         session = self._require_session()
@@ -2866,6 +2877,7 @@ class SecusbApp:
         )
 
     def _after_restore(self, result: VerifyResult) -> None:
+        self._reset_verification()
         self._set_status(f"Backup restored and verified: {result.path.name}", "success")
         log_event(
             "vault_restored",

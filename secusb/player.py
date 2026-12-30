@@ -13,10 +13,10 @@ import os
 import secrets
 import subprocess
 import tempfile
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import securetmp
 from .errors import MediaError
 
 AUDIO_EXTENSIONS = frozenset(
@@ -160,36 +160,12 @@ def cleanup_stale_temp_dirs(
     Only flat files directly inside directories created by this app are
     considered.  Returns ``(removed_files, failures)``.
     """
-    root = Path(temp_root or tempfile.gettempdir())
-    now = time.time()
-    removed = 0
-    failures = 0
-    try:
-        candidates = list(root.glob(f"{TEMP_PREFIX}*"))
-    except OSError:
-        return (0, 1)
-
-    for directory in candidates:
-        try:
-            if not directory.is_dir() or directory.is_symlink():
-                continue
-            if now - directory.stat().st_mtime < older_than_seconds:
-                continue
-            for child in directory.iterdir():
-                try:
-                    if child.is_file() and not child.is_symlink():
-                        if now - child.stat().st_mtime >= older_than_seconds:
-                            child.unlink()
-                            removed += 1
-                except OSError:
-                    failures += 1
-            try:
-                directory.rmdir()
-            except OSError:
-                failures += 1
-        except OSError:
-            failures += 1
-    return (removed, failures)
+    return securetmp.cleanup_directories(
+        temp_root,
+        TEMP_PREFIX,
+        older_than_seconds,
+        lambda path: path.name.startswith("track-") and path.suffix == _safe_suffix(path.name),
+    )
 
 
 def _safe_suffix(name: str) -> str:

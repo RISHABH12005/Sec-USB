@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from secusb import library
-from secusb.ui import SecusbApp
+from secusb.ui import SecusbApp, TextPromptDialog
 from secusb.vault import VaultSession
 from tests.support import PASSWORD, TEST_KDF
 
@@ -535,3 +535,51 @@ class UiSmokeTests(unittest.TestCase):
         self.assertTrue(done.get())
         self.assertFalse(self.app._busy)
         self.assertEqual(self.app._session_state.get(), "LOCKED")
+
+    def test_idle_lock_dismisses_private_name_prompt(self):
+        session = self._open_test_session()
+        self.app._auto_lock_minutes = 1
+
+        def idle():
+            self.app._last_activity -= 70
+            self.app._auto_lock_tick()
+
+        timed_out = []
+
+        def close_if_still_open():
+            timed_out.append(True)
+            for child in self.root.winfo_children():
+                if isinstance(child, TextPromptDialog):
+                    child.destroy()
+
+        self.root.after(80, idle)
+        timer = self.root.after(2000, close_if_still_open)
+        dialog = TextPromptDialog(self.root, title="Rename", prompt="Name", initial="Private")
+        self.root.after_cancel(timer)
+        self.assertFalse(timed_out)
+        self.assertFalse(session.unlocked)
+        self.assertIsNone(dialog.result)
+
+    def test_check_survives_backup_and_resets_on_change(self):
+        session = self._open_test_session()
+        del self.app._run_task  # Use the real asynchronous worker.
+        with patch("secusb.ui.messagebox.showinfo"):
+            self.app._after_verify_open(session.verify())
+        checked = self.app._verification
+        self.assertIn("Verified", checked)
+        done = tk.BooleanVar(value=False)
+        after = self.app._after_backup
+
+        def finish(path):
+            after(path)
+            done.set(True)
+
+        with patch.object(self.app, "_after_backup", finish):
+            self.app.backup_now()
+            timeout = self.root.after(5000, lambda: done.set(False))
+            self.root.wait_variable(done)
+            self.root.after_cancel(timeout)
+        self.assertTrue(done.get())
+        self.assertEqual(self.app._verification, checked)
+        self.app._after_new_folder(session.create_folder("project"))
+        self.assertEqual(self.app._verification, "Not checked yet")
