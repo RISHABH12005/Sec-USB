@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.rishabh12005.secusb</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Sec-USB</name>
+  <summary>Manage password-protected file vaults on USB drives</summary>
+  <description>
+    <p>Sec-USB stores files and folders in encrypted vault files on local
+    storage and mounted USB drives. Import files, lock the vault, and export
+    authenticated copies after unlocking with the correct passphrase.</p>
+    <p>Keep a separate backup. Exported copies are no longer encrypted by
+    the vault, and forgotten passphrases cannot be reset.</p>
+  </description>
+  <launchable type="desktop-id">io.github.rishabh12005.secusb.desktop</launchable>
+  <url type="homepage">https://github.com/RISHABH12005/Sec-USB</url>
+  <url type="bugtracker">https://github.com/RISHABH12005/Sec-USB/issues</url>
+  <developer id="io.github.rishabh12005">
+    <name>Rishabh Jain</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.2.0" date="2026-12-30" type="development"/>
+  </releases>
+</component>

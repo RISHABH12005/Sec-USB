@@ -5,4 +5,4 @@ Comment=Manage password-protected vaults
 Exec=sec-usb
 Icon=sec-usb
 Terminal=false
-Categories=Utility;Security;
+Categories=System;Security;
