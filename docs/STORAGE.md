@@ -14,6 +14,32 @@ files, but the application limit applies on every filesystem. See Microsoft's
 Available space for backups, temporary archives and the replacement file
 can impose a lower practical limit. Capacity is finite.
 
+## Transaction boundaries
+
+An update writes the replacement in the vault's directory, flushes it,
+checks the encrypted length, authenticates it and rechecks the original
+before atomic replacement. A restore verifies the staged copy before
+publication. Normal import and export do not create a permanent second
+backup. Deletion retains its existing verified recovery copy.
+
+Export stages the complete selection in a private, randomly named
+`.secusb-export-*` directory on the destination volume. These staged files
+contain plaintext. Choose storage you trust and allow space for the full
+export. Previous outputs are kept until the batch completes. When supported,
+a temporary hard link retains the previous file during atomic replacement.
+On filesystems without hard links the previous file is moved aside before
+replacement, so that name can be briefly absent. A handled failure attempts
+to restore previous files in reverse order and remove only new output and
+empty directories created by this operation.
+
+A multi-file export has no single filesystem-wide commit point. If rollback
+or cleanup fails, preserve the reported staging folder. It may contain
+unencrypted original files under `previous/` with their relative paths.
+Do not overwrite or delete those files until recovery is verified.
+A crash, lost drive, forced unplug, power failure, formatting, external
+modification or media damage can prevent cleanup or rollback. Keep
+independent backups of important data.
+
 ## Execution and compatibility
 
 The desktop vault path uses 1 MiB copy and cipher chunks. File sizes are

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
-    "__init__ __main__ audit categories crypto errors filenames library locking "
+    "__init__ __main__ audit categories crypto errors export filenames library locking "
     "passwords player securetmp ui vault"
 ).split()
 

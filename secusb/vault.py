@@ -29,7 +29,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +48,7 @@ from .errors import (
     VaultLockedError,
     VaultTooLargeError,
 )
+from .export import ExportBatch
 from .filenames import (
     folder_entry_name,
     is_vault_under,
@@ -265,14 +266,15 @@ class VaultSession:
             )
 
         password_bytes = _password_to_bytes(password)
-        zip_fd, zip_path = securetmp.make_temp_file(prefix="secusb-empty-", suffix=".zip")
-        os.close(zip_fd)
-        tmp_fd, tmp_path = tempfile.mkstemp(
-            prefix=f".{vault_path.name}.tmp-", dir=str(vault_path.parent)
-        )
-        os.close(tmp_fd)
+        zip_path = tmp_path = ""
         reserved = False
         try:
+            zip_fd, zip_path = securetmp.make_temp_file(prefix="secusb-empty-", suffix=".zip")
+            os.close(zip_fd)
+            tmp_fd, tmp_path = tempfile.mkstemp(
+                prefix=f".{vault_path.name}.tmp-", dir=str(vault_path.parent)
+            )
+            os.close(tmp_fd)
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED):
                 pass
             chosen_params = params or crypto.DEFAULT_KDF
@@ -281,6 +283,7 @@ class VaultSession:
                 dst.flush()
                 os.fsync(dst.fileno())
 
+            header, signature = _verify_staged_vault(tmp_path, zip_path, password_bytes)
             # Reserve the final name exclusively, then atomically replace the
             # empty reservation.  Another process cannot silently be overwritten.
             try:
@@ -294,8 +297,6 @@ class VaultSession:
             ATOMIC_REPLACE(tmp_path, str(vault_path))
             tmp_path = ""
 
-            header = crypto.read_header(vault_path)
-            signature = _signature(vault_path)
             # Ownership of password_bytes moves to the returned session.
             return cls(vault_path, password_bytes, header, {}, signature)
         except BaseException:
@@ -404,6 +405,8 @@ class VaultSession:
                         f"{source.name!r} is larger than the supported vault size."
                     )
                 pairs.append((source, source.name, size))
+            if skipped and pairs:
+                raise SecureUSBError("Some selected files are unavailable. Nothing was imported.")
             return self._add_prepared(
                 pairs, folder=folder, skipped=skipped, allow_rename=allow_rename
             )
@@ -411,7 +414,7 @@ class VaultSession:
     def add_tree(
         self, root: str | os.PathLike[str], *, folder: str = "", allow_rename: bool = True
     ) -> AddResult:
-        """Import every file under ``root`` (symlinks skipped) into ``folder``."""
+        """Import every file under ``root`` (links rejected) into ``folder``."""
         with vault_lock(self._path), self._lock:
             self._ensure_unlocked()
             self._verify_unchanged()
@@ -424,8 +427,12 @@ class VaultSession:
             skipped: list[tuple[str, str]] = []
             vault_resolved = _try_resolve(self._path)
             directories: dict[str, int] = {}
+
+            def abort_walk(error: OSError) -> None:
+                raise error
+
             for dirpath, dirnames, filenames in os.walk(
-                root_path, followlinks=False
+                root_path, followlinks=False, onerror=abort_walk
             ):
                 current = Path(dirpath)
                 if current != root_path:
@@ -433,23 +440,16 @@ class VaultSession:
                     directories[vault_join(folder, rel)] = int(current.stat().st_mtime)
                 if len(directories) + len(pairs) > MAX_ENTRIES:
                     raise VaultTooLargeError("Too many entries in this folder.")
-                dirnames[:] = [
-                    name
-                    for name in dirnames
-                    if not _is_link(Path(dirpath) / name)
-                ]
+                for name in dirnames:
+                    if not securetmp.plain_directory(current / name):
+                        raise SecureUSBError("A source folder is unavailable or is a link.")
                 for name in filenames:
-                    source = Path(dirpath) / name
-                    if _is_link(source) or not source.is_file():
-                        continue
+                    source = current / name
+                    if not securetmp.plain_file(source):
+                        raise SecureUSBError("A source file is unavailable or is a link.")
                     if vault_resolved is not None and _try_resolve(source) == vault_resolved:
-                        skipped.append((str(source), "That is the vault file itself."))
-                        continue
-                    try:
-                        size = source.stat().st_size
-                    except OSError as exc:
-                        skipped.append((str(source), f"Could not read the file: {exc}"))
-                        continue
+                        raise SecureUSBError("The selected folder contains the open vault.")
+                    size = source.stat().st_size
                     if size > MAX_VAULT_BYTES:
                         raise VaultTooLargeError(
                             f"{source.name!r} is larger than the supported vault size."
@@ -754,32 +754,30 @@ class VaultSession:
                     expanded.append(name)
 
             result = ExtractResult()
-            new_dirs: list[tuple[Path, zipfile.ZipInfo]] = []
+            directories: dict[Path, zipfile.ZipInfo] = {}
             try:
-                with self._read_payload() as payload, zipfile.ZipFile(payload, "r") as archive:
-                    for name in expanded:
-                        entry = self._entries[name]
-                        if entry.is_dir:
+                with ExportBatch(dest, self._path) as batch:
+                    with self._read_payload() as payload, zipfile.ZipFile(payload) as archive:
+                        for name in expanded:
+                            entry = self._entries[name]
                             target = safe_vault_destination(dest, name.rstrip("/"))
-                            if not target.exists():
-                                target.mkdir(parents=True, exist_ok=True)
-                                new_dirs.append((target, archive.getinfo(name)))
+                            if entry.is_dir:
+                                batch.directory(target)
+                                directories[target] = archive.getinfo(name)
+                            else:
+                                if not overwrite and (target.exists() or target in batch.saved):
+                                    target = numbered_destination(target, batch.saved)
+                                    result.renamed.append((name, target.name))
+                                staged = batch.prepare(target, overwrite)
+                                _extract_member(archive, name, staged)
+                                result.files.append(name)
+                                result.total_bytes += entry.size
                             result.written.append(target)
-                            continue
-                        target = safe_vault_destination(dest, name)
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        final_target = target
-                        if target.exists() and not overwrite:
-                            final_target = numbered_destination(target)
-                            result.renamed.append((name, final_target.name))
-                        _extract_member(
-                            archive, name, final_target, overwrite=overwrite
-                        )
-                        result.written.append(final_target)
-                        result.files.append(name)
-                        result.total_bytes += entry.size
-                    for directory, info in reversed(new_dirs):
-                        _restore_time(directory, info)
+                    self._verify_unchanged()
+                    batch.publish()
+                    for directory in reversed(batch.created):
+                        if directory in directories:
+                            _restore_time(directory, directories[directory])
             except (
                 zipfile.BadZipFile,
                 zlib.error,
@@ -826,28 +824,16 @@ class VaultSession:
                 raise UnknownFileError("Cannot stream a folder to a single file.")
             target = Path(destination)
             try:
-                with self._read_payload() as payload, zipfile.ZipFile(payload, "r") as archive:
-                    info = archive.getinfo(actual)
-                    with archive.open(info, "r") as src, open(target, "wb") as dst:
-                        _stream_member(src, dst, info.file_size)
-                        dst.flush()
-                        try:
-                            os.fsync(dst.fileno())
-                        except OSError:
-                            pass
-            except (
-                zipfile.BadZipFile,
-                zlib.error,
-                RuntimeError,
-                NotImplementedError,
-            ) as exc:
-                _remove_quietly(target)
+                with ExportBatch(target.parent, self._path) as batch:
+                    staged = batch.prepare(batch.root / target.name, overwrite=True)
+                    with self._read_payload() as payload, zipfile.ZipFile(payload) as archive:
+                        _extract_member(archive, actual, staged)
+                    self._verify_unchanged()
+                    batch.publish()
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError) as exc:
                 raise VaultFormatError(
                     "The vault payload is damaged; the file could not be read."
                 ) from exc
-            except BaseException:
-                _remove_quietly(target)
-                raise
             return target
 
     def backup_now(self) -> Path:
@@ -957,11 +943,8 @@ class VaultSession:
                         ) as target_zip:
                             build(source_zip, target_zip)
                     except (
-                zipfile.BadZipFile,
-                zlib.error,
-                RuntimeError,
-                NotImplementedError,
-            ) as exc:
+                        zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError
+                    ) as exc:
                         raise VaultFormatError(
                             "The decrypted vault payload is damaged and cannot be rewritten."
                         ) from exc
@@ -972,10 +955,8 @@ class VaultSession:
                     os.path.getsize(new_zip_path), backup=backup_before_change
                 )
                 backup = self._create_backup() if backup_before_change else None
-                new_header = self._encrypt_and_replace(new_zip_path)
+                self._header, self._signature = self._encrypt_and_replace(new_zip_path)
                 self._entries = new_entries
-                self._signature = _signature(self._path)
-                self._header = new_header
                 return backup
             finally:
                 _remove_quietly(new_zip_path)
@@ -1021,9 +1002,11 @@ class VaultSession:
             temp_candidate = self._path.with_name(
                 f".secusb-backup-{secrets.token_hex(6)}.tmp"
             )
+            owned = False
             try:
                 digest = hashlib.sha256()
                 with open(self._path, "rb") as src, open(temp_candidate, "xb") as dst:
+                    owned = True
                     while True:
                         chunk = src.read(CHUNK_SIZE)
                         if not chunk:
@@ -1054,28 +1037,29 @@ class VaultSession:
                     f"An encrypted backup could not be created: {exc}"
                 ) from exc
             finally:
-                if temp_candidate:
+                if owned and temp_candidate:
                     _remove_quietly(temp_candidate)
 
         raise BackupError("A unique backup filename could not be created.") from last_error
 
-    def _encrypt_and_replace(self, zip_path: str) -> crypto.VaultHeader:
+    def _encrypt_and_replace(
+        self, zip_path: str
+    ) -> tuple[crypto.VaultHeader, tuple[int, int, bytes]]:
         tmp_fd, tmp_path = tempfile.mkstemp(
             prefix=f".{self._path.name}.tmp-", dir=str(self._path.parent)
         )
         try:
             with os.fdopen(tmp_fd, "wb") as dst, open(zip_path, "rb") as src:
-                header = crypto.encrypt_stream(
+                crypto.encrypt_stream(
                     src, dst, self._password, params=self._params
                 )
                 dst.flush()
                 os.fsync(dst.fileno())
+            verified = _verify_staged_vault(tmp_path, zip_path, self._password)
             self._verify_unchanged()
-            if os.path.getsize(tmp_path) > MAX_VAULT_BYTES:
-                raise VaultTooLargeError("Encrypted output exceeds the vault limit.")
             ATOMIC_REPLACE(tmp_path, str(self._path))
             tmp_path = ""
-            return header
+            return verified
         finally:
             if tmp_path:
                 _remove_quietly(tmp_path)
@@ -1138,9 +1122,8 @@ def restore_backup(
     """Verify a backup and restore it to ``destination``.
 
     The backup is fully authenticated before anything is written.  The copy
-    is fsynced and atomically renamed, and the restored file is verified
-    again.  ``overwrite`` must be explicit; the default refuses to replace an
-    existing file.
+    is fsynced and verified again before the atomic rename. Existing files are
+    replaced only when the caller explicitly selects overwrite.
 
     Raises:
         FileExistsError: the destination exists and ``overwrite`` is false.
@@ -1184,6 +1167,7 @@ def restore_backup(
                     "The restored copy failed verification and was removed."
                 )
 
+            verified = replace(verify_vault_file(tmp_path, password), path=dest)
             if not overwrite:
                 try:
                     reserved_fd = os.open(
@@ -1212,7 +1196,7 @@ def restore_backup(
             if tmp_path:
                 _remove_quietly(tmp_path)
 
-    return verify_vault_file(dest, password)
+    return verified
 
 
 # --------------------------------------------------------------------- helpers
@@ -1369,7 +1353,8 @@ def _stream_member(src, dst, expected: int) -> None:
                 "A file inside the vault is larger than its recorded size. "
                 "The vault may be malicious or damaged."
             )
-        dst.write(chunk)
+        if dst.write(chunk) != len(chunk):
+            raise OSError("Incomplete file write.")
         remaining -= len(chunk)
     if remaining:
         raise VaultFormatError(
@@ -1465,52 +1450,28 @@ def _copy_member(
         _stream_member(src, dst, info.file_size)
 
 
-def _extract_member(
-    archive: zipfile.ZipFile,
-    name: str,
-    target: Path,
-    *,
-    overwrite: bool,
-) -> None:
-    try:
-        info = archive.getinfo(name)
-    except KeyError as exc:
-        raise UnknownFileError(f"{name!r} is not in the vault archive.") from exc
+def _extract_member(archive: zipfile.ZipFile, name: str, staged: Path) -> None:
+    info = archive.getinfo(name)
+    with archive.open(info, "r") as src, staged.open("xb") as dst:
+        _restrict_file(str(staged))
+        _stream_member(src, dst, info.file_size)
+        dst.flush()
+        os.fsync(dst.fileno())
+    _restore_time(staged, info)
 
-    if overwrite:
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=".secusb-extract-", dir=str(target.parent)
-        )
-        try:
-            with os.fdopen(fd, "wb") as dst, archive.open(info, "r") as src:
-                _stream_member(src, dst, info.file_size)
-                dst.flush()
-                try:
-                    os.fsync(dst.fileno())
-                except OSError:
-                    pass
-            _restore_time(Path(tmp_path), info)
-            os.replace(tmp_path, target)
-            tmp_path = ""
-        finally:
-            if tmp_path:
-                _remove_quietly(tmp_path)
-    else:
-        created = False
-        try:
-            with archive.open(info, "r") as src, open(target, "xb") as dst:
-                created = True
-                _stream_member(src, dst, info.file_size)
-                dst.flush()
-                try:
-                    os.fsync(dst.fileno())
-                except OSError:
-                    pass
-            _restore_time(target, info)
-        except BaseException:
-            if created:
-                _remove_quietly(target)
-            raise
+
+def _verify_staged_vault(
+    candidate: str, payload: str, password: bytearray
+) -> tuple[crypto.VaultHeader, tuple[int, int, bytes]]:
+    """Complete all fallible reads and authentication before the commit point."""
+    signature = _signature(Path(candidate))
+    if signature[0] > MAX_VAULT_BYTES:
+        raise VaultTooLargeError("Encrypted output exceeds the vault limit.")
+    with open(candidate, "rb") as stream:
+        header = crypto.verify_stream(stream, password)
+    if signature[0] != header.header_length + os.path.getsize(payload) + crypto.TAG_LEN:
+        raise VaultFormatError("The encrypted output is incomplete.")
+    return header, signature
 
 
 def _signature(path: Path) -> tuple[int, int, bytes]:

@@ -583,3 +583,37 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(self.app._verification, checked)
         self.app._after_new_folder(session.create_folder("project"))
         self.assertEqual(self.app._verification, "Not checked yet")
+
+    def test_export_worker_recovers_after_storage_failure(self):
+        session = self._open_test_session()
+        source = self.tmp / "report.txt"
+        source.write_bytes(b"vault copy")
+        session.add_files([source])
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        page.tree.selection_set(page.tree.get_children()[0])
+        page._on_select()
+        output = self.tmp / "out"
+        output.mkdir()
+        previous = output / source.name
+        previous.write_bytes(b"previous")
+        del self.app._run_task  # Exercise the real worker and the failure callback.
+        done = tk.BooleanVar(value=False)
+        with (
+            patch("secusb.ui.filedialog.askdirectory", return_value=str(output)),
+            patch("secusb.ui.messagebox.askyesnocancel", return_value=True),
+            patch("secusb.ui.messagebox.showerror", side_effect=lambda *a, **k: done.set(True)),
+            patch("secusb.ui.messagebox.showwarning") as success,
+            patch("secusb.vault._stream_member", side_effect=OSError("write interrupted")),
+        ):
+            page.btn_extract.invoke()
+            timeout = self.root.after(5000, lambda: done.set(False))
+            self.root.wait_variable(done)
+            self.root.after_cancel(timeout)
+        self.assertTrue(done.get())
+        success.assert_not_called()
+        self.assertFalse(self.app._busy)
+        self.assertEqual(list(output.iterdir()), [previous])
+        self.assertEqual(previous.read_bytes(), b"previous")
+        self.assertEqual(source.read_bytes(), b"vault copy")
+        self.assertTrue(session.unlocked)

@@ -147,13 +147,16 @@ def unique_filename(name: str, taken_keys: set[str]) -> str:
     raise InvalidFilenameError("Could not generate a unique filename.")
 
 
-def numbered_destination(path: Path) -> Path:
+def numbered_destination(path: Path, reserved: set[Path] | None = None) -> Path:
     """Return a non-existing path near ``path`` using ``name (n).ext``."""
     stem, ext = path.stem, path.suffix
     counter = 1
     while counter <= 99999:
         suffix = f" ({counter})"
         candidate = path.with_name(_fit_length(stem, suffix + ext) + suffix + ext)
+        if reserved and candidate in reserved:
+            counter += 1
+            continue
         if not candidate.exists() and not candidate.is_symlink():
             return candidate
         counter += 1
