@@ -61,7 +61,7 @@ _EXTENSIONS: dict[str, frozenset[str]] = {
     "video": frozenset(
         {
             "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
-            "mpg", "mpeg", "3gp", "ts", "ogv",
+            "mpg", "mpeg", "3gp", "ogv",
         }
     ),
     "audio": frozenset(
@@ -80,7 +80,7 @@ _EXTENSIONS: dict[str, frozenset[str]] = {
         {
             "py", "pyi", "pyw", "c", "h", "cc", "cpp", "cxx", "hpp", "hh",
             "cs", "java", "kt", "kts", "go", "rs", "rb", "php", "pl", "lua",
-            "js", "jsx", "ts", "tsx", "vue", "svelte", "swift", "m", "mm",
+            "js", "jsx", "tsx", "vue", "svelte", "swift", "m", "mm",
             "scala", "clj", "hs", "ex", "exs", "erl", "sql_", "html", "htm",
             "css", "scss", "sass", "less", "sh", "bash", "zsh", "fish",
             "ps1", "bat", "cmd", "asm", "s", "v", "vhd", "vhdl", "r",
@@ -136,6 +136,8 @@ def describe(name: str) -> str:
     """A short human label such as ``PDF document`` or ``binary file``."""
     extension = extension_of(name)
     category = categorize(name)
+    if extension == "ts":
+        return "TS file (TypeScript or MPEG transport stream)"
     if category == "other":
         return "binary file" if extension else "file"
     label = category_label(category).rstrip("s")

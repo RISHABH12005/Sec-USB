@@ -90,6 +90,11 @@ class UiSmokeTests(unittest.TestCase):
         [item] = vault_page.tree.get_children()
         # Wait for the real selection event without draining the whole native
         # event queue: update() can hang on withdrawn Aqua Tk windows.
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            # Aqua Tk 9 defers virtual selection events on withdrawn windows.
+            self.root.attributes("-alpha", 0)
+            self.root.deiconify()
+            self.root.update_idletasks()
         selection_seen = False
 
         def on_selection(_event):
@@ -299,6 +304,168 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(self.app._pages["vault"].winfo_manager(), "grid")
         self.assertEqual(self.app._pages["dashboard"].winfo_manager(), "")
         self.assertEqual(self.app._header_lock.winfo_manager(), "pack")
+
+    def test_navigation_and_selection_follow_vault_state(self):
+        nav = self.app._nav_buttons["dashboard"]
+        self.assertEqual(nav["text"], "Vault")
+        session = self._open_test_session()
+        self.assertEqual(nav["text"], "Files")
+        session.create_folder("Reports")
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        self.assertEqual(page.btn_extract.winfo_manager(), "")
+        self.assertEqual(page.btn_add["style"], "Accent.TButton")
+        page.tree.selection_set(page.tree.get_children()[0])
+        self.app._sync_ui()
+        self.assertEqual(page.btn_extract.winfo_manager(), "pack")
+        self.assertEqual(page.btn_extract["style"], "Accent.TButton")
+        self.assertEqual(page.btn_add["style"], "TButton")
+        self.app._header_lock.invoke()
+        self.assertEqual(nav["text"], "Vault")
+        self.assertEqual(page.btn_extract.winfo_manager(), "")
+
+    def test_properties_explain_ambiguous_ts_extension(self):
+        session = self._open_test_session()
+        source = self.tmp / "recording.TS"
+        source.write_bytes(b"sample")
+        session.add_files([source])
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        with (
+            patch.object(page, "_ctx_name", return_value=source.name),
+            patch("secusb.ui.PropertiesDialog") as dialog,
+        ):
+            page._ctx_properties()
+            rows = dict(dialog.call_args.kwargs["rows"])
+            self.assertEqual(rows["Type"], "TS file (TypeScript or MPEG transport stream)")
+
+    def test_sort_preserves_selection_and_folder_navigation(self):
+        session = self._open_test_session()
+        session.create_folder("Team/Design")
+        small, large = self.tmp / "a.txt", self.tmp / "z.txt"
+        small.write_bytes(b"a")
+        large.write_bytes(b"zz")
+        session.add_files([large, small])
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        page.tree.selection_set(page.tree.get_children()[1])
+        page._cycle_order()
+        self.assertEqual(page._sort_var.get(), "Size")
+        page._sort_by("Size")
+        names = [page.tree.item(i, "values")[0] for i in page.tree.get_children()]
+        self.assertEqual(names, ["Team", "z.txt", "a.txt"])
+        self.assertEqual(page._selected_names(), ["a.txt"])
+        page._navigate("Team/Design")
+        page._trail.winfo_children()[0].invoke()
+        self.assertEqual(page._current_folder(), "")
+        self.app.nav_back()
+        self.assertEqual(page._current_folder(), "Team/Design")
+        self.app.lock_vault()
+        self.assertEqual(page._trail_path, "")
+
+    def test_location_only_queries_open_vault_folder(self):
+        page = self.app._pages["vault"]
+        with patch("secusb.ui.shutil.disk_usage") as usage, patch(
+            "secusb.ui.PropertiesDialog"
+        ) as dialog:
+            page._show_location()
+            usage.assert_not_called()
+            session = self._open_test_session()
+            usage.reset_mock()
+            usage.side_effect = OSError()
+            page._show_location()
+            usage.assert_called_once_with(session.path.parent)
+            rows = dict(dialog.call_args.kwargs["rows"])
+            self.assertEqual(rows["Folder"], str(self.tmp))
+            self.assertIn("Unavailable", rows["Storage"])
+
+    def test_lock_closes_location_details(self):
+        self._open_test_session()
+        self.root.after(80, self.app.lock_vault)
+        self.app._pages["vault"]._show_location()
+        self.assertIsNone(self.app.session)
+
+    def test_nested_rename_keeps_folder_and_rejects_path(self):
+        session = self._open_test_session()
+        session.create_folder("Team/docs")
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        page._navigate("Team")
+        page.tree.selection_set(page.tree.get_children()[0])
+        with patch("secusb.ui.TextPromptDialog") as prompt:
+            prompt.return_value.result = "archive"
+            self.app.rename_selected()
+            self.assertEqual(prompt.call_args.kwargs["initial"], "docs")
+            self.assertIn("Team/archive/", {e.name for e in session.list_entries()})
+            prompt.return_value.result = "other/path"
+            with patch("secusb.ui.messagebox.showerror") as error:
+                self.app.rename_selected(specific="Team/archive/")
+                error.assert_called_once()
+
+    def test_multi_menu_export_and_delete_only_selected_dummy_items(self):
+        session = self._open_test_session()
+        files = [self.tmp / name for name in ("a.txt", "b.txt", "c.txt")]
+        for f in files:
+            f.write_text(f.name)
+        session.add_files(files)
+        self.app._refresh_all()
+        page = self.app._pages["vault"]
+        a, b, _ = page.tree.get_children()
+        page.tree.selection_set(a, b)
+        menu = page._context_menu
+        with patch.object(menu, "tk_popup"):
+            page._popup(b, 0, 0)
+        self.assertEqual(page._selected_names(), ["a.txt", "b.txt"])
+        for i in (0, 2, 5):
+            self.assertEqual(menu.entrycget(i, "state"), "disabled")
+        out = self.tmp / "output"
+        out.mkdir()
+        with (
+            patch("secusb.ui.filedialog.askdirectory", return_value=str(out)),
+            patch("secusb.ui.messagebox.showwarning"),
+        ):
+            menu.invoke(1)
+        self.assertEqual(sorted(x.read_text() for x in out.iterdir()), ["a.txt", "b.txt"])
+        with patch("secusb.ui.messagebox.askyesno", return_value=False):
+            menu.invoke(3)
+        self.assertEqual(len(session.list_files()), 3)
+        with patch("secusb.ui.messagebox.askyesno", return_value=True):
+            menu.invoke(3)
+        self.assertEqual([e.name for e in session.list_files()], ["c.txt"])
+        self.assertTrue(all(f.is_file() for f in files))
+        self.assertTrue(list(self.tmp.glob("sample.backup-*.smusb")))
+
+    def test_preferences_help_and_read_only_controls(self):
+        app = self.app
+        settings = app._pages["settings"]
+        app._nav_buttons["settings"].invoke()
+        self.assertTrue(settings.btn_set_readonly.instate(["disabled"]))
+        session = self._open_test_session()
+        app._nav_buttons["settings"].invoke()
+        settings.btn_set_readonly.invoke()
+        self.assertTrue(session.read_only)
+        self.assertTrue(app.btn_add.instate(["disabled"]))
+        self.assertEqual(app._pages["vault"]._empty_files["text"], "This folder is empty.")
+        settings.btn_set_readonly.invoke()
+        self.assertFalse(session.read_only)
+        for row, key, value in (
+            (settings._autolock_row, "autolock", "5 minutes"),
+            (settings._extract_dir_row, "extract_dir", "Documents"),
+            (settings._import_row, "import_behavior", "Ask on collision"),
+        ):
+            row.set(value)
+            row.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(library.get_setting(key), value)
+        settings._confirm_row.invoke()
+        self.assertFalse(library.get_setting("confirm_delete"))
+        app._nav_buttons["about"].invoke()
+        links = app._pages["about"].winfo_children()[-1]
+        with patch("webbrowser.open") as browser:
+            for button in links.winfo_children():
+                button.invoke()
+            self.assertEqual(browser.call_count, 3)
+            for call in browser.call_args_list:
+                self.assertTrue(call.args[0].startswith("https://github.com/RISHABH12005/Sec-USB"))
 
     def test_context_actions_keep_labels_and_honor_read_only(self):
         session = self._open_test_session()

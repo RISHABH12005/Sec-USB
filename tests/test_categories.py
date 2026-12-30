@@ -37,3 +37,10 @@ def test_describe() -> None:
     assert describe("notes.txt") == "TXT document"
     assert describe("data.xyz") == "binary file"
     assert describe("README") == "file"
+
+
+def test_ts_has_no_unambiguous_category_from_extension_alone() -> None:
+    for name in ("src/index.ts", "Movies/stream.TS"):
+        assert categorize(name) == "other"
+        assert describe(name) == "TS file (TypeScript or MPEG transport stream)"
+    assert categorize("component.tsx") == "code"

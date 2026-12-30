@@ -10,18 +10,23 @@ There is no password reset or recovery key.
 
 ## Install and launch
 
-Use a trusted build and check its [SHA-256 digest](docs/DEVELOPMENT.md).
-The [1.2.0 preview release](https://github.com/RISHABH12005/Sec-USB/releases) contains unsigned checkpoint packages. Current development builds use the Sec-USB name and a redesigned interface; older preview assets have legacy filenames.
+Use a trusted build and verify its SHA-256 digest against the release notes.
+The [releases page](https://github.com/RISHABH12005/Sec-USB/releases) may still
+contain older preview assets. Future verified release drafts are configured to
+contain exactly these four application downloads:
 
-| Platform | How to start | What has been verified |
+| Platform | Download | How to start |
 | --- | --- | --- |
-| Windows x64 | Run `dist/Sec-USB.exe` directly or use `installer/output/Sec-USB-Setup.exe`. | Windows 11 build 26300 passed portable and isolated installer launch checks. Standard installation, uninstall and Windows 10 remain unverified. |
-| Debian or Ubuntu | From the project directory, run `sudo apt install ./dist/sec-usb_1.2.0-1_all.deb`, then `sec-usb`. | Debian 13 built the package twice and verified its extracted files and vault operations. System installation, graphical launch and Ubuntu validation remain pending. |
-| macOS | Use the source instructions below for development. | Intel and Apple Silicon builds still need testing. |
+| Windows x64 | `Sec-USB-Setup.exe` | Run the installer. |
+| Linux x86_64 | `Sec-USB-Linux-x86_64.AppImage` | Mark executable (`chmod +x Sec-USB-Linux-x86_64.AppImage`), then run it. |
+| macOS Intel | `Sec-USB-macOS-x86_64.dmg` | Open the disk image and copy the app to Applications. |
+| macOS Apple Silicon | `Sec-USB-macOS-arm64.dmg` | Open the disk image and copy the app to Applications. |
 
-The Debian package needs Python 3.10+, Tk and `python3-cryptography` 42 or newer
-in the configured repositories. If the package is missing, see the
-[build guide](docs/DEVELOPMENT.md). No mobile client is included.
+Linux packaging targets Ubuntu 24.04 x86_64; other distributions require
+compatibility testing. AppImage may require FUSE or extract-and-run mode.
+Windows builds are unsigned; macOS preview builds are ad hoc signed, not
+Developer ID signed or notarized. Do not bypass operating system security
+warnings. No mobile client is included.
 
 ### Run from source
 
@@ -73,17 +78,35 @@ If a drive disconnects, reconnect it and reopen the vault before retrying.
   for archive overhead, temporary rewrites and backups.
 - FAT32 allows up to 4 GiB minus one byte per file. The application limit
   also applies to exFAT, NTFS, ext4 and APFS. The host must mount the drive
-  and permit the required operations. Physical USB behavior remains unverified.
+  and permit the required operations. Physical USB round-trip testing passed on an NTFS SanDisk drive on Windows; other drives and filesystems are not thereby verified.
 - Session history clears on lock. The default idle timeout is 15 minutes.
   Read-only mode prevents editing but still allows extraction. Exports reject symlinks
   and Windows reparse points below the selected destination.
 
 ## Validation and documentation
 
-The Windows suite passed 189 tests and 79 subtests. One symlink test was
-skipped for lack of permission. Windows and Debian exchanged vault fixtures
-in both directions. A 3,994 MiB random file round-tripped on local NTFS with
-a matching SHA-256 digest. These checks do not replace a security audit.
+The current local Windows suite passed 202 tests and 81 subtests; one
+symlink test was skipped because the account cannot create symlinks. Ruff
+passed. A real NTFS junction was rejected. Disposable PDF, images, video,
+archives, code and nested folders were encrypted and extracted with matching
+content. Earlier Windows/Debian interoperability and a 3,994 MiB local NTFS
+round-trip also passed. These checks do not replace a security audit.
+
+### Automated checks and releases
+
+- The desktop workflow runs lint, regression tests across Windows, Linux,
+  Intel macOS and Apple Silicon, then a runtime dependency audit.
+- Packaging verifies platform-specific launches, artifact formats and SHA-256
+  digests before creating a draft for a version tag (`v*`). The draft
+  includes checksums in its notes; publication remains a separate decision.
+- CodeQL security analysis runs on main, pull requests, scheduled checks
+  and manual dispatch. It is a separate workflow from the package gate.
+- The format matrix tests code and data samples, nested and empty folders,
+  locked/read-only states and authentication failure. The application stores
+  opaque bytes rather than executing or parsing imported code.
+
+The updated release pipeline needs a successful native-runner execution
+before the new package formats can be called verified.
 
 [Development and testing](docs/DEVELOPMENT.md) · [Platform matrix](docs/PLATFORM_SUPPORT.md) ·
 [Storage measurements](docs/STORAGE.md) · [Project status](docs/PROJECT_STATUS.md) ·
