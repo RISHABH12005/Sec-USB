@@ -67,7 +67,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.state_pill.cget("text"), vault_path.name)
         self.assertEqual(str(self.app.btn_add.cget("state")), "normal")
         security_page = self.app._pages["security"]
-        self.assertEqual(security_page._sec_integrity.cget("text"), "Verify on demand")
+        self.assertEqual(security_page._sec_integrity.cget("text"), "Not checked yet")
         self.assertEqual(security_page._sec_backup.cget("text"), "0")
         vault_page = self.app._pages["vault"]
         self.assertEqual(vault_page.tree.get_children(), ())
@@ -135,6 +135,26 @@ class UiSmokeTests(unittest.TestCase):
         self.app._after_unlock(session, created=True)
         self.app._run_task = lambda message, work, done: done(work())
         return session
+
+    def test_unavailable_location_preserves_previous_folder(self):
+        self.app._vault_dir = self.tmp
+        with (
+            patch("secusb.ui.filedialog.askdirectory", return_value="Phone") as choose,
+            patch("secusb.ui.messagebox.showerror") as error,
+        ):
+            self.app.choose_location()
+            self.assertEqual(choose.call_args.kwargs["initialdir"], str(self.tmp))
+            error.assert_called_once()
+            self.assertEqual(self.app._vault_dir, self.tmp)
+
+    def test_long_location_does_not_expand_home(self):
+        page = self.app._pages["dashboard"]
+        self.root.update_idletasks()
+        size = (page.winfo_reqwidth(), page.winfo_reqheight())
+        self.app._location_var.set("folder/" * 100)
+        self.root.update_idletasks()
+        self.assertEqual(size, (page.winfo_reqwidth(), page.winfo_reqheight()))
+        self.assertEqual(page._location.get(), self.app._location_var.get())
 
     def test_location_is_shared_by_create_and_open_and_checks_disconnect(self):
         location = self.tmp / "mounted"

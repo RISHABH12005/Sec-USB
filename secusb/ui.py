@@ -692,9 +692,9 @@ class DashboardPage(Page):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
 
-        tk.Label(self, text="Your encrypted storage", font=(FONT, 22, "bold"),
+        tk.Label(self, text="Your encrypted storage", font=(FONT, 19, "bold"),
                  bg=BG, fg=FG, anchor="w").grid(row=0, column=0, sticky="ew")
-        tk.Label(self, text="Protect files on a USB drive or on this computer.",
+        tk.Label(self, text="Choose a mounted USB drive or a folder on this computer.",
                  bg=BG, fg=MUTED, font=(FONT, 11), anchor="w").grid(
             row=1, column=0, sticky="ew", pady=(5, 16),
         )
@@ -704,9 +704,9 @@ class DashboardPage(Page):
         inner.columnconfigure(1, weight=1, uniform="vault-option")
 
         for col, title, detail, action, style, attr in (
-            (0, "Create a new vault", "Encrypt files in a new password-protected container.",
+            (0, "Create a new vault", "Set a password, then add files.",
              app.create_vault, "Accent.TButton", "_header_create"),
-            (1, "Open an existing vault", "Unlock a .smusb file you already have.",
+            (1, "Open an existing vault", "Unlock a saved .smusb file.",
              app.open_vault, "TButton", "_header_open"),
         ):
             card = tk.Frame(inner, bg=SURFACE_ALT, padx=14, pady=14)
@@ -725,30 +725,24 @@ class DashboardPage(Page):
             setattr(app, attr, btn)
 
         location = tk.Frame(inner, bg=SURFACE)
-        location.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(16, 4))
+        location.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
         location.columnconfigure(0, weight=1)
-        tk.Label(location, text="Storage location", bg=SURFACE, fg=FG,
+        tk.Label(location, text="Start browsing in", bg=SURFACE, fg=FG,
                  font=(FONT, 10, "bold"), anchor="w").grid(row=0, column=0, sticky="w")
-        self._location = tk.Label(location, textvariable=app._location_var,
-                                  bg=SURFACE, fg=MUTED, anchor="w", justify="left",
-                                  wraplength=350, font=(FONT, 9))
+        self._location = tk.Entry(
+            location, textvariable=app._location_var, width=1, state="readonly",
+            readonlybackground=SURFACE, fg=MUTED, relief="flat", font=(FONT, 9),
+        )
         self._location.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        self._location.bind("<Configure>", lambda e: self._location.configure(
-            wraplength=max(160, e.width)))
         self._change_location = ttk.Button(location, text="Choose drive or folder",
                                             command=app.choose_location)
         self._change_location.grid(row=0, column=1, rowspan=2, padx=(12, 0))
 
-        note = tk.Frame(self, bg=BG, pady=15)
-        note.grid(row=3, column=0, sticky="new")
-        tk.Label(note, text="Keep control of your data.", bg=BG, fg=FG,
-                 font=(FONT, 11, "bold"), anchor="w").pack(fill="x")
-        detail = tk.Label(note, bg=BG, fg=MUTED, font=(FONT, 10), wraplength=550,
-                          text="Only the vault is encrypted. Keep a separate backup and "
-                               "remember your password; it cannot be recovered.",
-                          anchor="w", justify="left")
-        detail.pack(fill="x", pady=(5, 0))
-        note.bind("<Configure>", lambda e: detail.configure(wraplength=max(220, e.width)))
+        self._warning = tk.Label(
+            self, text="Keep a separate backup. Lost passwords cannot be recovered.",
+            bg=BG, fg=MUTED, font=(FONT, 9), anchor="w", justify="left", wraplength=610,
+        )
+        self._warning.grid(row=3, column=0, sticky="new", pady=(12, 0))
 
     def on_show(self) -> None:
         self.app._sync_ui()
@@ -1257,12 +1251,8 @@ class SecurityPage(Page):
         ).pack(side="left")
         cards = tk.Frame(self, bg=BG)
         cards.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        for index in range(3):
-            cards.columnconfigure(index, weight=1)
-
-        self._sec_integrity = self._sec_card(cards, "Vault integrity", "Not verified")
-        self._sec_encryption = self._sec_card(cards, "Encryption", "AES-256-GCM")
-        self._sec_backup = self._sec_card(cards, "Backup files", "None")
+        self._sec_integrity = self._sec_card(cards, "Last vault check", "Not checked")
+        self._sec_backup = self._sec_card(cards, "Backups in this folder", "None")
 
         actions = tk.Frame(self, bg=BG)
         actions.grid(row=2, column=0, sticky="ew", pady=(0, 10))
@@ -1276,7 +1266,7 @@ class SecurityPage(Page):
         action_row = tk.Frame(actions, bg=BG)
         action_row.pack(fill="x")
         self.btn_sec_verify = ttk.Button(
-            action_row, text="Check integrity", command=self.app.verify_open_vault
+            action_row, text="Check vault", command=self.app.verify_open_vault
         )
         self.btn_sec_verify.pack(side="left")
         self.btn_sec_backup = ttk.Button(
@@ -1309,9 +1299,9 @@ class SecurityPage(Page):
         body.columnconfigure(0, weight=1)
         for index, text in enumerate(
             [
-                "Only someone with the correct password can unlock the vault.",
-                "A separate encrypted backup helps recover from accidental loss.",
-                "Exported copies are readable; the USB drive can still be erased.",
+                "Your password unlocks the files inside this vault.",
+                "Copy a backup to another drive in case this one fails.",
+                "Originals and exports stay readable. Drives can still be erased.",
             ]
         ):
             tk.Label(
@@ -1347,18 +1337,12 @@ class SecurityPage(Page):
         session = self.app.session
         if session is None or not session.unlocked:
             self._sec_integrity.configure(text="—")
-            self._sec_encryption.configure(text="—")
             self._sec_backup.configure(text="—")
             for button in (self.btn_sec_restore, self.btn_sec_verify_backup):
                 button.configure(state="normal")
             for button in (self.btn_sec_verify, self.btn_sec_backup):
                 button.configure(state="disabled")
             return
-        header = session.header
-        if header is not None:
-            self._sec_encryption.configure(
-                text=f"AES-256-GCM / scrypt 2^{header.n.bit_length() - 1}"
-            )
         self._sec_integrity.configure(text=self.app._verification)
         backups = sorted(
             session.path.parent.glob(f"{session.path.stem}.backup-*.smusb")
@@ -1636,7 +1620,7 @@ class SecusbApp:
         self.session: VaultSession | None = None
         self.media: TempMediaManager | None = None
         self._busy = False
-        self._verification = "Verify on demand"
+        self._verification = "Not checked yet"
         self._iid_to_name: dict[str, str] = {}
         self._playback_warned = False
         self._read_only_var = tk.BooleanVar(value=False)
@@ -1719,10 +1703,6 @@ class SecusbApp:
 
 
         sidebar.rowconfigure(5, weight=1)
-        tk.Label(sidebar, text="LOCAL STORAGE", bg=SURFACE, fg=MUTED,
-                 font=(FONT, 8, "bold"), anchor="w").grid(
-            row=6, column=0, sticky="ew", padx=20, pady=(8, 16))
-
         # Keep vault actions available on every page.
         top = tk.Frame(outer, bg=SURFACE, padx=20, pady=10)
         top.grid(row=0, column=1, sticky="ew")
@@ -2057,7 +2037,7 @@ class SecusbApp:
             return
         prior_focus = self.root.focus_get()
         self._busy = True
-        self._verification = "Verify on demand"
+        self._verification = "Not checked yet"
         if self.session:
             self._pages["security"]._sec_integrity.configure(text=self._verification)
         self._set_status(message)
@@ -2262,9 +2242,17 @@ class SecusbApp:
             return
         folder = filedialog.askdirectory(
             parent=self.root, title="Choose a mounted USB drive or vault folder",
-            mustexist=True, initialdir=str(Path.home()),
+            mustexist=True, initialdir=str(
+                self._vault_dir if self._vault_dir.is_dir() else Path.home()
+            ),
         )
         if folder:
+            if not Path(folder).is_absolute() or not Path(folder).is_dir():
+                messagebox.showerror(
+                    APP_TITLE, "Choose an available folder or a mounted drive.",
+                    parent=self.root,
+                )
+                return
             self._vault_dir = Path(folder)
             self._location_var.set(str(folder))
 
@@ -2292,7 +2280,7 @@ class SecusbApp:
             return
         destination = Path(path)
         self._vault_dir = destination.parent
-        self._location_var.set(f"Browse location: {self._vault_dir}")
+        self._location_var.set(str(self._vault_dir))
         if destination.exists():
             messagebox.showerror(
                 APP_TITLE,
@@ -2336,7 +2324,7 @@ class SecusbApp:
             return
         source = Path(path)
         self._vault_dir = source.parent
-        self._location_var.set(f"Browse location: {self._vault_dir}")
+        self._location_var.set(str(self._vault_dir))
         dialog = PasswordDialog(
             self.root,
             title="Unlock vault",
@@ -2353,7 +2341,7 @@ class SecusbApp:
 
     def _after_unlock(self, session: VaultSession, *, created: bool) -> None:
         self.session = session
-        self._verification = "Verify on demand"
+        self._verification = "Not checked yet"
         self._mark_activity()
         page = self._pages.get("vault")
         if isinstance(page, VaultPage):
